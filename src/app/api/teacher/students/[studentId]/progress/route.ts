@@ -1,103 +1,58 @@
-import { NextRequest, NextResponse } from "next/server"
-import { getSupabaseServerClient } from "@/lib/supabase/server"
+import { NextRequest, NextResponse } from "next/server";
+import { isUuid, jsonError, requireTeacher, teacherTeachesStudent } from "@/lib/server/auth";
 
-type Params = {
-  studentId: string
-}
-
-type LevelProgressRecord = {
-  level_number: number
-  completed: boolean
-  unlocked: boolean
-  approval_status: string | null
-  best_score: number | null
-}
+type Params = { studentId: string };
 
 type AttemptRecord = {
-  id: string
-  activity_id: string
-  submitted_at: string | null
-  score: number | null
-  max_score: number | null
-  passed: boolean | null
-  screenshot_path: string | null
-  screenshot_mime_type: string | null
-  screenshot_size_bytes: number | null
-  screenshot_uploaded_at: string | null
-  activities: {
-    title: string | null
-  } | {
-    title: string | null
-  }[] | null
-}
-
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient()
-
-  if (!supabase) {
-    return { supabase: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) }
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
-    return { supabase, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) }
-  }
-
-  const { data: roleRecord } = await supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle()
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) }
-  }
-
-  return { supabase, error: null }
-}
+  id: string;
+  activity_id: string;
+  submitted_at: string | null;
+  score: number | null;
+  max_score: number | null;
+  passed: boolean | null;
+  screenshot_path: string | null;
+  screenshot_mime_type: string | null;
+  screenshot_size_bytes: number | null;
+  screenshot_uploaded_at: string | null;
+  activities: { title: string | null } | { title: string | null }[] | null;
+};
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<Params> }) {
-  const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { admin, user } = auth;
+
+  const { studentId } = await params;
+  if (!isUuid(studentId) || !(await teacherTeachesStudent(admin, user.id, studentId))) {
+    return jsonError("Student not found in your classes", 404);
   }
 
-  const { supabase } = auth
-  const { studentId } = await params
-
-  const { data: progressRows, error: progressError } = await supabase
+  const { data: progress, error: progressError } = await admin
     .from("level_progress")
     .select("level_number, completed, unlocked, approval_status, best_score")
     .eq("user_id", studentId)
-    .order("level_number", { ascending: true })
+    .order("level_number", { ascending: true });
+  if (progressError) return jsonError(progressError.message, 500);
 
-  if (progressError) {
-    return NextResponse.json({ error: progressError.message }, { status: 500 })
-  }
-
-  const progress = (progressRows ?? []) as LevelProgressRecord[]
-
-  const { data: attemptRows, error: attemptError } = await supabase
+  const { data: attemptRows, error: attemptError } = await admin
     .from("activity_attempts")
-    .select("id, activity_id, submitted_at, score, max_score, passed, screenshot_path, screenshot_mime_type, screenshot_size_bytes, screenshot_uploaded_at, activities(title)")
+    .select(
+      "id, activity_id, submitted_at, score, max_score, passed, screenshot_path, screenshot_mime_type, screenshot_size_bytes, screenshot_uploaded_at, activities(title)",
+    )
     .eq("student_id", studentId)
-    .order("submitted_at", { ascending: false })
+    .not("submitted_at", "is", null)
+    .order("submitted_at", { ascending: false, nullsFirst: false });
+  if (attemptError) return jsonError(attemptError.message, 500);
 
-  if (attemptError) {
-    return NextResponse.json({ error: attemptError.message }, { status: 500 })
-  }
-
-  const latestByActivity = new Set<string>()
+  const seen = new Set<string>();
   const attempts = ((attemptRows ?? []) as AttemptRecord[])
     .filter((row) => {
-      if (latestByActivity.has(row.activity_id)) {
-        return false
-      }
-
-      latestByActivity.add(row.activity_id)
-      return true
+      if (seen.has(row.activity_id)) return false;
+      seen.add(row.activity_id);
+      return true;
     })
     .map((row) => {
-      const relatedActivity = Array.isArray(row.activities) ? row.activities[0] : row.activities
+      const relatedActivity = Array.isArray(row.activities) ? row.activities[0] : row.activities;
       return {
         id: row.id,
         activity_id: row.activity_id,
@@ -116,11 +71,8 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<P
           size_bytes: row.screenshot_size_bytes,
           uploaded_at: row.screenshot_uploaded_at,
         },
-      }
-    })
+      };
+    });
 
-  return NextResponse.json({
-    progress,
-    attempts,
-  })
+  return NextResponse.json({ progress: progress ?? [], attempts });
 }

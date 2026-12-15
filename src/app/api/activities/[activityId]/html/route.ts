@@ -1,130 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { isUuid } from "@/lib/server/auth";
+import { ACTIVITY_HTML_BUCKET, parseVersionedHtmlUrl, untrustedContentHeaders } from "@/lib/activity-files";
+import { injectActivityBridge } from "@/lib/activity-bridge";
 
-type Params = {
-  activityId: string;
-};
+type Params = { activityId: string };
 
-const HTML_BUCKET = "activity-html";
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] as string);
 
-type AccessResult = {
-  allowed: boolean;
-  error: string | null;
-  statusCode: 404 | 500 | undefined;
-};
+const errorPage = (message: string, status: number) =>
+  new NextResponse(
+    `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Error</title>
+<style>body{font-family:system-ui,sans-serif;background:#f3f4f6;margin:0;padding:20px}.box{background:#fff;border-radius:8px;padding:40px;max-width:500px;margin:40px auto;box-shadow:0 1px 3px rgba(0,0,0,.1)}h1{color:#dc2626;margin:0 0 10px}p{color:#6b7280;margin:0}.code{color:#9ca3af;font-size:14px;margin-top:20px}</style>
+</head><body><div class="box"><h1>Activity Content Unavailable</h1><p>${escapeHtml(message)}</p><div class="code">Error ${status}</div></div></body></html>`,
+    { status, headers: untrustedContentHeaders("text/html; charset=utf-8", "no-store") },
+  );
 
-async function verifyActivityAccess(
-  supabase: NonNullable<Awaited<ReturnType<typeof getSupabaseServerClient>>>,
-  activityId: string,
-  userId: string | null,
-): Promise<AccessResult> {
+/**
+ * Entry point used by the iframe. Access is checked with the caller's session
+ * (RLS: published activities, or any activity for teachers), then the browser
+ * is redirected to the versioned content URL.
+ */
+export async function GET(_request: NextRequest, { params }: { params: Promise<Params> }) {
+  const { activityId } = await params;
+  if (!isUuid(activityId)) return errorPage("Activity not found", 404);
+
+  const supabase = await getSupabaseServerClient();
+  if (!supabase) return errorPage("Supabase is not configured", 500);
+
   const { data: activity } = await supabase
     .from("activities")
-    .select("id, is_published, created_by, level_id")
+    .select("id, html_url")
     .eq("id", activityId)
     .maybeSingle();
 
-  if (!activity) {
-    return { allowed: false, error: "Activity not found", statusCode: 404 };
-  }
+  if (!activity) return errorPage("Activity not found", 404);
 
-  if (activity.is_published) {
-    return { allowed: true, error: null, statusCode: undefined };
-  }
-
-  if (userId && activity.created_by === userId) {
-    return { allowed: true, error: null, statusCode: undefined };
-  }
-
-  return { allowed: false, error: "Activity not found", statusCode: 404 };
-}
-
-const createErrorHtml = (message: string, statusCode: number) => {
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Error</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #f3f4f6; margin: 0; padding: 20px; }
-    .error-container { background: white; border-radius: 8px; padding: 40px; max-width: 500px; margin: 40px auto; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-    h1 { color: #dc2626; margin: 0 0 10px 0; }
-    p { color: #6b7280; margin: 0; }
-    .status-code { color: #9ca3af; font-size: 14px; margin-top: 20px; }
-  </style>
-</head>
-<body>
-  <div class="error-container">
-    <h1>Activity Content Unavailable</h1>
-    <p>${message}</p>
-    <div class="status-code">Error ${statusCode}</div>
-  </div>
-</body>
-</html>`;
-};
-
-export async function GET(_request: NextRequest, { params }: { params: Promise<Params> }) {
-  const supabase = await getSupabaseServerClient();
-
-  if (!supabase) {
-    return new NextResponse(createErrorHtml("Supabase is not configured", 500), {
-      status: 500,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+  const versioned = parseVersionedHtmlUrl(activity.html_url, activityId);
+  if (versioned) {
+    return new NextResponse(null, {
+      status: 302,
+      headers: { Location: activity.html_url as string, "Cache-Control": "no-store" },
     });
   }
 
-  const { activityId } = await params;
+  // Legacy single-file uploads stored before content versioning.
+  const admin = getSupabaseAdmin();
+  const client = admin ?? supabase;
+  const { data: file, error } = await client.storage
+    .from(ACTIVITY_HTML_BUCKET)
+    .download(`activities/${activityId}/activity.html`);
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const { allowed, error, statusCode } = await verifyActivityAccess(supabase, activityId, user?.id ?? null);
-  if (!allowed) {
-    return new NextResponse(createErrorHtml(error || "Unknown error", statusCode ?? 500), {
-      status: statusCode ?? 500,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
-    });
+  if (error || !file) {
+    return errorPage("The activity content file could not be found. Please contact your teacher.", 404);
   }
 
-  const filePath = `activities/${activityId}/activity.html`;
-
-  const { data: fileData, error: downloadError } = await supabase.storage
-    .from(HTML_BUCKET)
-    .download(filePath);
-
-  if (downloadError || !fileData) {
-    return new NextResponse(
-      createErrorHtml("The activity content file could not be found or accessed. Please contact your teacher.", 404),
-      {
-        status: 404,
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      }
-    );
-  }
-
-  const htmlContent = await fileData.text();
-
-  // Serve the activity HTML exactly as uploaded. Do NOT inject scripts via
-  // string replace: H5P core JavaScript embeds literal HTML markup (including
-  // "</head>") inside its own `document.write(...)` calls, and a naive
-  // String.replace would inject our script tag INTO that JS string. The
-  // resulting unbalanced `</script>` causes the browser to close the script
-  // block early and render the rest of the H5P bundle as plain text. The
-  // parent page captures xAPI events via direct contentWindow access on the
-  // iframe (allow-same-origin) instead — see HtmlActivityFrame.tsx.
-  const response = new NextResponse(htmlContent, {
+  return new NextResponse(injectActivityBridge(await file.text()), {
     status: 200,
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "no-cache, no-store, must-revalidate",
-      "Pragma": "no-cache",
-      "Expires": "0",
-      "X-Frame-Options": "ALLOW-FROM *",
-      "Content-Security-Policy": "frame-ancestors *",
-    },
+    headers: untrustedContentHeaders("text/html; charset=utf-8", "no-store"),
   });
-
-  return response;
 }

@@ -1,115 +1,90 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isUuid, jsonError, requireTeacher } from "@/lib/server/auth";
+import { isActivityType, isOutputType } from "@/lib/activity-config";
 
 type CreateActivityPayload = {
-  level_id: string;
-  title: string;
-  instructions?: string;
-  activity_type: "quiz" | "problem_solving" | "reflection" | "mixed";
-  passing_score: number;
-  sort_order?: number;
-  is_required: boolean;
-  is_published: boolean;
+  level_id?: unknown;
+  title?: unknown;
+  instructions?: unknown;
+  activity_type?: unknown;
+  passing_score?: unknown;
+  sort_order?: unknown;
+  is_required?: unknown;
+  is_published?: unknown;
+  output_type?: unknown;
+  button_label?: unknown;
 };
 
 export async function POST(request: NextRequest) {
-  const supabase = await getSupabaseServerClient();
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { supabase, user } = auth;
 
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data: roleRecord } = await supabase
-    .from("app_user_roles")
-    .select("role")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (roleRecord?.role !== "teacher") {
-    return NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 });
-  }
-
-  const payload: CreateActivityPayload = await request.json();
+  const payload = (await request.json().catch(() => ({}))) as CreateActivityPayload;
   const title = typeof payload.title === "string" ? payload.title.trim() : "";
+  const levelId = typeof payload.level_id === "string" ? payload.level_id : "";
 
-  if (!payload.level_id || !title) {
-    return NextResponse.json({ error: "Missing required fields: level_id, title" }, { status: 400 });
+  if (!isUuid(levelId) || !title) {
+    return jsonError("Missing required fields: level_id, title", 400);
   }
 
-  const passingScore = Number.isFinite(payload.passing_score)
-    ? Math.max(0, Math.min(100, Math.floor(payload.passing_score)))
-    : 70;
+  if (payload.activity_type !== undefined && !isActivityType(payload.activity_type)) {
+    return jsonError("Invalid activity_type", 400);
+  }
+  if (payload.output_type !== undefined && !isOutputType(payload.output_type)) {
+    return jsonError("Invalid output_type", 400);
+  }
+
+  const buttonLabel = typeof payload.button_label === "string" ? payload.button_label.trim() : "";
+  if (buttonLabel.length > 50) return jsonError("button_label exceeds 50 characters", 400);
+
+  const passingScore =
+    typeof payload.passing_score === "number" && Number.isFinite(payload.passing_score)
+      ? Math.max(0, Math.min(100, Math.floor(payload.passing_score)))
+      : 70;
 
   const buildInsert = (sortOrder: number) =>
     supabase
       .from("activities")
       .insert({
-        level_id: payload.level_id,
+        level_id: levelId,
         title,
-        instructions: payload.instructions?.trim() || null,
-        activity_type: payload.activity_type || "quiz",
+        instructions: typeof payload.instructions === "string" ? payload.instructions.trim() || null : null,
+        activity_type: isActivityType(payload.activity_type) ? payload.activity_type : "quiz",
+        output_type: isOutputType(payload.output_type) ? payload.output_type : "none",
+        button_label: buttonLabel || "Open Activity",
         passing_score: passingScore,
-        is_required: payload.is_required ?? true,
-        is_published: payload.is_published ?? false,
+        is_required: typeof payload.is_required === "boolean" ? payload.is_required : true,
+        is_published: typeof payload.is_published === "boolean" ? payload.is_published : false,
         created_by: user.id,
         sort_order: sortOrder,
       })
       .select("id");
 
-  const requestedSortOrder = Number.isFinite(payload.sort_order)
-    ? Math.max(1, Math.floor(payload.sort_order ?? 0))
-    : null;
-
-  let data;
-  let error;
-
-  if (requestedSortOrder) {
-    ({ data, error } = await buildInsert(requestedSortOrder));
-  } else {
-    const { data: latestSort, error: latestSortError } = await supabase
+  const nextSortOrder = async () => {
+    const { data } = await supabase
       .from("activities")
       .select("sort_order")
-      .eq("level_id", payload.level_id)
+      .eq("level_id", levelId)
       .order("sort_order", { ascending: false })
       .limit(1)
       .maybeSingle();
+    return (data?.sort_order ?? 0) + 1;
+  };
 
-    if (latestSortError) {
-      return NextResponse.json({ error: latestSortError.message }, { status: 500 });
-    }
+  const requested =
+    typeof payload.sort_order === "number" && Number.isFinite(payload.sort_order)
+      ? Math.max(1, Math.floor(payload.sort_order))
+      : null;
 
-    let nextSortOrder = (latestSort?.sort_order ?? 0) + 1;
-    ({ data, error } = await buildInsert(nextSortOrder));
+  let { data, error } = await buildInsert(requested ?? (await nextSortOrder()));
 
-    if (error?.code === "23505") {
-      const { data: retryLatestSort, error: retryLatestSortError } = await supabase
-        .from("activities")
-        .select("sort_order")
-        .eq("level_id", payload.level_id)
-        .order("sort_order", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (retryLatestSortError) {
-        return NextResponse.json({ error: retryLatestSortError.message }, { status: 500 });
-      }
-
-      nextSortOrder = (retryLatestSort?.sort_order ?? 0) + 1;
-      ({ data, error } = await buildInsert(nextSortOrder));
-    }
+  // Unique (level_id, sort_order): a requested slot may be taken, or another insert raced us.
+  if (error?.code === "23505") {
+    ({ data, error } = await buildInsert(await nextSortOrder()));
   }
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
+  if (error) return jsonError(error.message, 500);
 
   return NextResponse.json({ id: data?.[0]?.id, success: true }, { status: 201 });
 }

@@ -1,5 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { getCopy } from "@/lib/i18n";
+import { isLevelAccessible } from "@/lib/progression-rules";
+import { sanitizeResourceUrl } from "@/lib/activity-config";
 import { getBaseFontSizeClass, getBrightnessMultiplier } from "@/lib/preferences";
 import { getUserPreferencesForServer } from "@/lib/preferences-server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
@@ -38,6 +40,18 @@ export default async function StudentLessonPage({ params }: { params: Promise<Pa
     redirect("/");
   }
 
+  // Enforce the level lock on every level sub-page, not only the level hub.
+  const { data: progressRow } = await supabase
+    .from("level_progress")
+    .select("unlocked")
+    .eq("user_id", user.id)
+    .eq("level_number", levelNumber)
+    .maybeSingle();
+
+  if (!isLevelAccessible(levelNumber, progressRow)) {
+    redirect("/");
+  }
+
   const preferences = await getUserPreferencesForServer(supabase, user.id);
   const copy = getCopy(preferences.language);
   const baseFontSizeClass = getBaseFontSizeClass(preferences.font_size);
@@ -50,7 +64,11 @@ export default async function StudentLessonPage({ params }: { params: Promise<Pa
     .eq("is_published", true)
     .order("sort_order", { ascending: true });
 
-  const lessonList = (lessons ?? []) as LessonRecord[];
+  // Only http(s) links are rendered (older rows may hold arbitrary strings).
+  const lessonList = ((lessons ?? []) as LessonRecord[]).map((lesson) => ({
+    ...lesson,
+    ppt_url: sanitizeResourceUrl(lesson.ppt_url),
+  }));
 
   return (
     <LessonPageClient

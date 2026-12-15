@@ -5,6 +5,11 @@ import Image from "next/image";
 import Link from "next/link";
 import { ActivityGameResult, HtmlActivityFrame, HtmlActivityFrameHandle } from "@/app/components/HtmlActivityFrame";
 import { SCREENSHOT_ACCEPT, MAX_SCREENSHOT_SIZE_BYTES, validateScreenshotFile } from "@/lib/screenshot";
+import { UNGRADED_ACTIVITY_TYPES } from "@/lib/progression-rules";
+import { ReflectionAfterActivity } from "./ReflectionAfterActivity";
+
+const MAX_SUBMISSION_FILE_BYTES = 25 * 1024 * 1024;
+const UNGRADED_TYPES: readonly string[] = UNGRADED_ACTIVITY_TYPES;
 
 type ActivitySummary = {
   id: string;
@@ -55,6 +60,7 @@ type SubmitResult = {
 
 type ActivityPlayerProps = {
   activityId: string;
+  outputType?: string;
   items: ActivityItem[];
   onSubmitComplete: (result: SubmitResult) => void;
 };
@@ -84,6 +90,8 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [screenshotPreviewUrl, setScreenshotPreviewUrl] = useState<string | null>(null);
   const [textResponse, setTextResponse] = useState("");
+  const [submissionFile, setSubmissionFile] = useState<File | null>(null);
+  const [reflectionActivityId, setReflectionActivityId] = useState<string | null>(null);
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const activityContentRef = useRef<HTMLDivElement | null>(null);
@@ -143,9 +151,8 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
     setScreenshotPreviewUrl(null);
     setShowScreenshotModal(false);
     setTextResponse("");
-  };;
-
-  const UNGRADED_TYPES = ["motivation", "reading", "reference"];
+    setSubmissionFile(null);
+  };
 
   const handleCloseFromButton = async () => {
     if (!activeActivity || isClosingFromX) {
@@ -224,7 +231,9 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
 
       if (response.ok) {
         submittedSessions.current.add(sessionId);
+        const result = (await response.json().catch(() => ({}))) as { passed?: boolean };
         closeWithoutFetch();
+        if (result.passed) setReflectionActivityId(activity.id);
         return;
       }
 
@@ -257,8 +266,11 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
     } else if (outputType === "text") {
       if (!textResponse.trim()) { setAttemptError("Please enter your response"); return; }
       await submitHtmlResult(activeActivity, null, textResponse, null);
+    } else if (outputType === "file") {
+      if (!submissionFile) { setAttemptError("Please choose a file to submit"); return; }
+      if (submissionFile.size > MAX_SUBMISSION_FILE_BYTES) { setAttemptError("File exceeds 25MB limit"); return; }
+      await submitHtmlResult(activeActivity, null, null, submissionFile);
     } else {
-      // none or file (file handled separately) — just submit
       await submitHtmlResult(activeActivity, null, null, null);
     }
   };
@@ -414,7 +426,6 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                      activityId={activeActivity.id}
                      title={`Activity HTML ${activeActivity.displayTitle}`}
                      className="h-full w-full bg-white"
-                     sandbox="allow-scripts allow-same-origin"
                      expectedActivityId={activeActivity.id}
                      sessionId={activeActivity.sessionId}
                      onGameResult={(result) => {
@@ -512,6 +523,19 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                       />
                       <p className="mt-2 text-xs text-white/60">{screenshotFile ? `Selected: ${screenshotFile.name}` : "No screenshot selected"}</p>
                     </div>
+                  ) : activeActivity.output_type === "file" ? (
+                    <div className="mt-4">
+                      <label className="block text-sm font-medium text-teal-100">Upload your file (max 25MB)</label>
+                      <input
+                        type="file"
+                        onChange={(event) => {
+                          setSubmissionFile(event.target.files?.[0] ?? null);
+                          if (attemptError) setAttemptError(null);
+                        }}
+                        className="mt-2 block w-full rounded-md border border-white/10 bg-slate-900/80 px-3 py-2 text-sm text-white file:mr-4 file:rounded-md file:border-0 file:bg-teal-400/20 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-teal-100"
+                      />
+                      <p className="mt-2 text-xs text-white/60">{submissionFile ? `Selected: ${submissionFile.name}` : "No file selected"}</p>
+                    </div>
                   ) : (
                     <p className="mt-2 text-sm text-white/70">Click Submit to mark this activity as completed.</p>
                   )}
@@ -545,11 +569,21 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
           </div>
         </div>
       ) : null}
+
+      {reflectionActivityId ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg">
+            <ReflectionAfterActivity activityId={reflectionActivityId} onDone={() => setReflectionActivityId(null)} />
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }
 
-export function ActivityPlayer({ activityId, items, onSubmitComplete }: ActivityPlayerProps) {
+export function ActivityPlayer({ activityId, outputType = "none", items, onSubmitComplete }: ActivityPlayerProps) {
+  const requiresScreenshot = outputType === "photo";
+  const [showReflection, setShowReflection] = useState(false);
   const [responses, setResponses] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -591,15 +625,17 @@ export function ActivityPlayer({ activityId, items, onSubmitComplete }: Activity
       return;
     }
 
-    if (!screenshotFile) {
+    if (requiresScreenshot && !screenshotFile) {
       setSubmitError("Screenshot is required");
       return;
     }
 
-    const screenshotValidation = await validateScreenshotFile(screenshotFile);
-    if ("error" in screenshotValidation) {
-      setSubmitError(screenshotValidation.error);
-      return;
+    if (screenshotFile) {
+      const screenshotValidation = await validateScreenshotFile(screenshotFile);
+      if ("error" in screenshotValidation) {
+        setSubmitError(screenshotValidation.error);
+        return;
+      }
     }
     setIsSubmitting(true);
 
@@ -612,7 +648,7 @@ export function ActivityPlayer({ activityId, items, onSubmitComplete }: Activity
           responses: responsesPayload,
         }),
       );
-      formData.append("screenshot", screenshotFile);
+      if (screenshotFile) formData.append("screenshot", screenshotFile);
 
       const response = await fetch("/api/activities/submit", {
         method: "POST",
@@ -634,7 +670,11 @@ export function ActivityPlayer({ activityId, items, onSubmitComplete }: Activity
       };
 
       setResult(nextResult);
-      onSubmitComplete(nextResult);
+      if (nextResult.passed) {
+        setShowReflection(true);
+      } else {
+        onSubmitComplete(nextResult);
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Unknown error");
     } finally {
@@ -754,6 +794,7 @@ export function ActivityPlayer({ activityId, items, onSubmitComplete }: Activity
         </div>
       ) : null}
 
+      {requiresScreenshot ? (
       <div className="mt-4 rounded-lg border border-white/10 bg-slate-950/40 px-4 py-3">
         <label className="block text-sm font-semibold text-teal-100" htmlFor={`screenshot-${activityId}`}>
           Upload screenshot
@@ -794,11 +835,24 @@ export function ActivityPlayer({ activityId, items, onSubmitComplete }: Activity
           <p className="mt-2 text-xs text-amber-100/80">No screenshot selected yet.</p>
         )}
       </div>
+      ) : null}
 
       {result ? (
         <div className="mt-4 rounded-lg border border-emerald-300/40 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-100">
           <p className="font-semibold">Score: {result.score}%</p>
           {result.feedback ? <p className="mt-1 text-xs text-emerald-100/80">{result.feedback}</p> : null}
+        </div>
+      ) : null}
+
+      {showReflection && result ? (
+        <div className="mt-4">
+          <ReflectionAfterActivity
+            activityId={activityId}
+            onDone={() => {
+              setShowReflection(false);
+              onSubmitComplete(result);
+            }}
+          />
         </div>
       ) : null}
 

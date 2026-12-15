@@ -1,282 +1,190 @@
 import { NextRequest, NextResponse } from "next/server";
-import { applyPassedActivityOutcome } from "@/lib/activity-outcomes";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
-import {
-  buildScreenshotStoragePath,
-  SCREENSHOT_BUCKET,
-  validateScreenshotFile,
-} from "@/lib/screenshot";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { isUuid, jsonError, requireUser } from "@/lib/server/auth";
+import { applyPassedActivity, canAccessLevel, loadPublishedActivity } from "@/lib/server/progression";
+import { isUngradedActivityType, normalizeGameScore, resolvePassingScore } from "@/lib/progression-rules";
+import { sanitizeFileName } from "@/lib/activity-files";
+import { buildScreenshotStoragePath, SCREENSHOT_BUCKET, validateScreenshotFile } from "@/lib/screenshot";
 
-type SubmitHtmlResultRequest = {
-  activity_id: string;
-  session_id: string;
-  score: number;
-  max_score: number;
-  points?: number;
-  stars?: number;
-  passed?: boolean;
-  text_response?: string;
-  submission_file?: any;
+const SUBMISSIONS_BUCKET = "activity-submissions";
+const MAX_SUBMISSION_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_TEXT_RESPONSE_LENGTH = 5000;
+const SESSION_PATTERN = /^[A-Za-z0-9._:-]{8,100}$/;
+
+type ParsedBody = {
+  activity_id: unknown;
+  session_id: unknown;
+  score: unknown;
+  max_score: unknown;
+  stars: unknown;
+  text_response: unknown;
+  screenshot: File | null;
+  submission_file: File | null;
 };
 
-const asFiniteNumber = (value: unknown) => {
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-};
-
-const asSafeText = (value: unknown) => {
-  if (typeof value !== "string") {
+async function parseBody(request: NextRequest): Promise<ParsedBody | null> {
+  const contentType = request.headers.get("content-type") ?? "";
+  try {
+    if (contentType.includes("multipart/form-data")) {
+      const form = await request.formData();
+      const file = (key: string) => {
+        const value = form.get(key);
+        return value instanceof File && value.size > 0 ? value : null;
+      };
+      return {
+        activity_id: form.get("activity_id"),
+        session_id: form.get("session_id"),
+        score: form.get("score"),
+        max_score: form.get("max_score"),
+        stars: form.get("stars"),
+        text_response: form.get("text_response"),
+        screenshot: file("screenshot"),
+        submission_file: file("submission_file"),
+      };
+    }
+    const json = (await request.json()) as Record<string, unknown>;
+    return {
+      activity_id: json.activity_id,
+      session_id: json.session_id,
+      score: json.score,
+      max_score: json.max_score,
+      stars: json.stars,
+      text_response: json.text_response,
+      screenshot: null,
+      submission_file: null,
+    };
+  } catch {
     return null;
   }
-
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-};
-
-const readMultipartValue = (formData: FormData, key: string) => formData.get(key);
-
-const parseFormRequest = async (request: NextRequest) => {
-  const formData = await request.formData();
-  const screenshotEntry = readMultipartValue(formData, "screenshot");
-  const submissionFileEntry = readMultipartValue(formData, "submission_file");
-
-  return {
-    activity_id: asSafeText(readMultipartValue(formData, "activity_id")),
-    session_id: asSafeText(readMultipartValue(formData, "session_id")),
-    score: readMultipartValue(formData, "score"),
-    max_score: readMultipartValue(formData, "max_score"),
-    points: readMultipartValue(formData, "points"),
-    stars: readMultipartValue(formData, "stars"),
-    passed: readMultipartValue(formData, "passed"),
-    screenshot: screenshotEntry instanceof File ? screenshotEntry : null,
-    submission_file: submissionFileEntry instanceof File ? submissionFileEntry : null,
-    text_response: asSafeText(readMultipartValue(formData, "text_response")),
-  };
-};
+}
 
 export async function POST(request: NextRequest) {
-  const supabase = await getSupabaseServerClient();
+  const ctx = await requireUser();
+  if (!ctx.ok) return ctx.response;
+  const { user } = ctx;
 
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
+  const admin = getSupabaseAdmin();
+  if (!admin) return jsonError("Server is missing SUPABASE_SERVICE_ROLE_KEY", 500);
+
+  const body = await parseBody(request);
+  if (!body) return jsonError("Invalid request payload", 400);
+
+  const activityId = typeof body.activity_id === "string" ? body.activity_id.trim() : "";
+  const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+  if (!isUuid(activityId) || !SESSION_PATTERN.test(sessionId)) {
+    return jsonError("Invalid request payload", 400);
   }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const activity = await loadPublishedActivity(admin, activityId);
+  if (!activity) return jsonError("Activity not found", 404);
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!(await canAccessLevel(admin, user.id, activity.level_number))) {
+    return jsonError("This level is locked", 403);
   }
 
-  const contentType = request.headers.get("content-type") ?? "";
-  const body = contentType.includes("multipart/form-data")
-    ? await parseFormRequest(request)
-    : ((await request.json()) as SubmitHtmlResultRequest);
-
-  const activityId = asSafeText(body.activity_id);
-  const sessionId = asSafeText(body.session_id);
-  const rawScore = asFiniteNumber(body.score);
-  const rawMaxScore = asFiniteNumber(body.max_score);
-  const rawPoints = asFiniteNumber(body.points);
-  const stars = Math.max(0, Math.min(5, Math.round(asFiniteNumber(body.stars) ?? 0)));
-
-  if (!activityId || !sessionId || rawScore === null || rawMaxScore === null) {
-    return NextResponse.json({ error: "Invalid request payload" }, { status: 400 });
-  }
-
-  if (rawScore < 0) {
-    return NextResponse.json({ error: "Score values must be non-negative" }, { status: 400 });
-  }
-
-  if (rawMaxScore <= 0) {
-    return NextResponse.json(
-      { error: "max_score must be a positive number" },
-      { status: 400 },
-    );
-  }
-
-  const { data: activity, error: activityError } = await supabase
-    .from("activities")
-    .select("id, level_id, passing_score, activity_type, output_type")
-    .eq("id", activityId)
-    .maybeSingle();
-
-  if (activityError || !activity) {
-    return NextResponse.json({ error: "Activity not found" }, { status: 404 });
-  }
-
-  const UNGRADED_TYPES = ["motivation", "reading", "reference"];
-  const isUngraded = UNGRADED_TYPES.includes(activity.activity_type ?? "");
-
-  // Force pass for ungraded activities
-  let score = rawScore;
-  let maxScore = rawMaxScore;
-
-  if (isUngraded) {
-    score = 100;
-    maxScore = 100;
-  } else {
-    maxScore = Math.round(rawMaxScore);
-    score = Math.max(0, Math.min(maxScore, Math.round(rawScore)));
-  }
-
-  const points =
-    rawPoints === null
-      ? score
-      : Math.max(0, Math.min(maxScore, Math.round(rawPoints)));
-
-  const sessionMarker = `session:${sessionId}`;
-
-  const { data: existingAttempt } = await supabase
+  // Idempotency: one attempt per (student, activity, session).
+  const { data: duplicate } = await admin
     .from("activity_attempts")
     .select("id, score, max_score, passed")
     .eq("student_id", user.id)
     .eq("activity_id", activityId)
-    .order("submitted_at", { ascending: false })
-    .order("created_at", { ascending: false })
-    .limit(1)
+    .eq("session_id", sessionId)
     .maybeSingle();
+  if (duplicate) {
+    const pct = duplicate.max_score > 0 ? Math.round((duplicate.score / duplicate.max_score) * 100) : 0;
+    return NextResponse.json({ attempt_id: duplicate.id, duplicate: true, score: pct, passed: duplicate.passed });
+  }
 
-  const scorePct = Math.round((score / maxScore) * 100);
-  const passingScore = Number(activity.passing_score ?? 70);
-  const passed = isUngraded ? true : scorePct >= passingScore;
+  const isUngraded = isUngradedActivityType(activity.activity_type);
+  let normalized = { score: 100, maxScore: 100, percent: 100 };
+  if (!isUngraded) {
+    const result = normalizeGameScore({ score: body.score, maxScore: body.max_score });
+    if (!result) return jsonError("A valid score and a positive max_score are required", 400);
+    normalized = result;
+  }
 
-  const feedbackSummary = [
-    `Score: ${scorePct}%. ${passed ? "Level unlock eligible!" : "Try again to improve."}`,
-    `Source: html-game`,
-    sessionMarker,
+  const passed = isUngraded ? true : normalized.percent >= resolvePassingScore(activity.passing_score);
+  const stars = Math.max(0, Math.min(5, Math.round(Number(body.stars) || 0)));
+  const attemptId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const outputType = activity.output_type ?? "none";
+
+  let textResponse: string | null = null;
+  let uploaded: { bucket: string; path: string; mime: string; size: number } | null = null;
+
+  if (outputType === "text") {
+    const text = typeof body.text_response === "string" ? body.text_response.trim() : "";
+    if (!text) return jsonError("text_response is required", 400);
+    textResponse = text.slice(0, MAX_TEXT_RESPONSE_LENGTH);
+  } else if (outputType === "photo") {
+    const validation = await validateScreenshotFile(body.screenshot);
+    if ("error" in validation) return jsonError(validation.error === "Screenshot is required" ? "Photo upload required" : validation.error, 400);
+    const path = buildScreenshotStoragePath(user.id, activity.id, attemptId, validation.extension);
+    const { error } = await admin.storage.from(SCREENSHOT_BUCKET).upload(path, validation.buffer, {
+      contentType: validation.mimeType,
+      cacheControl: "60",
+      upsert: false,
+    });
+    if (error) return jsonError("Could not save the photo. Please try again.", 500);
+    uploaded = { bucket: SCREENSHOT_BUCKET, path, mime: validation.mimeType, size: validation.sizeBytes };
+  } else if (outputType === "file") {
+    const file = body.submission_file;
+    if (!file) return jsonError("File upload required", 400);
+    if (file.size > MAX_SUBMISSION_FILE_BYTES) return jsonError("File exceeds 25MB limit", 400);
+    const path = `${user.id}/${activity.id}/${attemptId}-${sanitizeFileName(file.name)}`;
+    const mime = file.type || "application/octet-stream";
+    const { error } = await admin.storage
+      .from(SUBMISSIONS_BUCKET)
+      .upload(path, Buffer.from(await file.arrayBuffer()), { contentType: mime, upsert: false });
+    if (error) return jsonError("Could not save the file. Please try again.", 500);
+    uploaded = { bucket: SUBMISSIONS_BUCKET, path, mime, size: file.size };
+  }
+
+  const feedback = [
+    `Score: ${normalized.percent}%. ${passed ? "Level unlock eligible!" : "Try again to improve."}`,
+    "Source: html-game",
     `stars:${stars}`,
   ].join(" ");
 
-  const now = new Date().toISOString();
-  const attemptId = existingAttempt?.id ?? crypto.randomUUID();
-
-  // Output type conditional validation
-  const outputType = activity.output_type ?? "none";
-  let screenshotPath: string | null = null;
-  let screenshotMimeType: string | null = null;
-  let screenshotSizeBytes: number | null = null;
-  let textResponse: string | null = null;
-
-  if (outputType === "text") {
-    const textVal = "text_response" in body ? body.text_response : null;
-    if (!textVal || textVal.trim() === "") {
-      return NextResponse.json({ error: "text_response is required" }, { status: 400 });
-    }
-    textResponse = textVal.trim();
-  } else if (outputType === "photo") {
-    const screenshot = "screenshot" in body ? body.screenshot : null;
-    if (!screenshot) {
-      return NextResponse.json({ error: "Photo upload required" }, { status: 400 });
-    }
-    const screenshotValidation = await validateScreenshotFile(screenshot);
-    if ("error" in screenshotValidation) {
-      return NextResponse.json({ error: screenshotValidation.error }, { status: 400 });
-    }
-
-    screenshotPath = buildScreenshotStoragePath(user.id, activity.id, attemptId, screenshotValidation.extension);
-    screenshotMimeType = screenshotValidation.mimeType;
-    screenshotSizeBytes = screenshotValidation.sizeBytes;
-
-    const { error: uploadError } = await supabase.storage.from(SCREENSHOT_BUCKET).upload(screenshotPath, screenshotValidation.buffer, {
-      contentType: screenshotValidation.mimeType,
-      cacheControl: "60",
-      upsert: true,
-    });
-
-    if (uploadError) {
-      return NextResponse.json({ error: uploadError.message }, { status: 500 });
-    }
-  } else if (outputType === "file") {
-    const file = "submission_file" in body ? body.submission_file : null;
-    if (!file) {
-      return NextResponse.json({ error: "File upload required" }, { status: 400 });
-    }
-    const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB
-    if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json({ error: "File exceeds 25MB limit" }, { status: 400 });
-    }
-
-    screenshotPath = `submissions/${activityId}/${user.id}/${Date.now()}_${file.name}`;
-    screenshotMimeType = file.type;
-    screenshotSizeBytes = file.size;
-
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const { error: uploadError } = await supabase.storage.from("activity-html").upload(screenshotPath, buffer, {
-      contentType: file.type,
-      upsert: true,
-    });
-
-    if (uploadError) {
-      return NextResponse.json({ error: uploadError.message }, { status: 500 });
-    }
-  }
-
-  const persistPayload: Record<string, any> = {
-    score: Math.round(points),
-    max_score: Math.round(maxScore),
+  const { error: insertError } = await admin.from("activity_attempts").insert({
+    id: attemptId,
+    student_id: user.id,
+    activity_id: activity.id,
+    session_id: sessionId,
+    score: normalized.score,
+    max_score: normalized.maxScore,
     passed,
     status: "graded",
     submitted_at: now,
-    feedback_summary: feedbackSummary,
+    feedback_summary: feedback,
     text_response: textResponse,
-    screenshot_path: screenshotPath,
-    screenshot_mime_type: screenshotMimeType,
-    screenshot_size_bytes: screenshotSizeBytes,
-    screenshot_uploaded_at: screenshotPath ? now : null,
-  };
+    // Photo and file submissions share these columns; the bucket is implied by the path prefix.
+    screenshot_path: uploaded ? (uploaded.bucket === SUBMISSIONS_BUCKET ? `submissions:${uploaded.path}` : uploaded.path) : null,
+    screenshot_mime_type: uploaded?.mime ?? null,
+    screenshot_size_bytes: uploaded?.size ?? null,
+    screenshot_uploaded_at: uploaded ? now : null,
+  });
 
-  const persistAttempt = existingAttempt
-    ? supabase
-        .from("activity_attempts")
-        .update({
-          ...persistPayload,
-          updated_at: now,
-        })
-        .eq("id", existingAttempt.id)
-        .select("id")
-        .single()
-    : supabase
-        .from("activity_attempts")
-        .insert({
-          id: attemptId,
-          student_id: user.id,
-          activity_id: activity.id,
-          ...persistPayload,
-        })
-        .select("id")
-        .single();
-
-  const { data: savedAttempt, error: attemptError } = await persistAttempt;
-
-  if (attemptError || !savedAttempt) {
-    if (screenshotPath) {
-      const bucket = outputType === "file" ? "activity-html" : SCREENSHOT_BUCKET;
-      await supabase.storage.from(bucket).remove([screenshotPath]);
+  if (insertError) {
+    if (uploaded) await admin.storage.from(uploaded.bucket).remove([uploaded.path]);
+    if (insertError.code === "23505") {
+      return NextResponse.json({ duplicate: true, passed });
     }
-    return NextResponse.json({ error: "Failed to save html result" }, { status: 500 });
+    return jsonError("Failed to save html result", 500);
   }
 
   if (passed) {
-    await applyPassedActivityOutcome({
-      supabase,
-      userId: user.id,
-      activityId,
-      levelId: activity.level_id,
-      pointsAwarded: points,
-      scorePercent: scorePct,
-    });
+    await applyPassedActivity(admin, { userId: user.id, activity, scorePercent: normalized.percent, isUngraded });
   }
 
   return NextResponse.json({
-    attempt_id: savedAttempt.id,
+    attempt_id: attemptId,
     duplicate: false,
-    score: scorePct,
+    score: normalized.percent,
     passed,
-    total_points: Math.round(points),
-    max_score: Math.round(maxScore),
+    total_points: normalized.score,
+    max_score: normalized.maxScore,
     stars,
-    feedback: `Score: ${scorePct}%. ${passed ? "Level unlock eligible!" : "Try again to improve."}`,
+    feedback,
   });
 }

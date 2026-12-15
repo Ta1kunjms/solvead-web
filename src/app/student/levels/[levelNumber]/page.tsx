@@ -1,10 +1,10 @@
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { getCopy } from "@/lib/i18n";
 import { getBrightnessMultiplier, getBaseFontSizeClass } from "@/lib/preferences";
 import { getUserPreferencesForServer } from "@/lib/preferences-server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
-import { LevelEntryCards } from "../../components/ActivityPlayer";
+import { isLevelAccessible } from "@/lib/progression-rules";
+import { sanitizeResourceUrl } from "@/lib/activity-config";
 import { LevelPageClient } from "../../components/LevelPageClient";
 
 type LevelRecord = {
@@ -88,12 +88,11 @@ export default async function StudentLevelEntryPage({ params }: { params: Promis
 
   const levelRow = level as LevelRecord;
   const progressRow = progress as ProgressRecord | null;
-  const isUnlocked = progressRow?.unlocked ?? levelNumber === 1;
-  const isApproved = progressRow?.approval_status !== "pending" && progressRow?.approval_status !== "denied";
-  const unlocked = isUnlocked && isApproved;
+  // Playable iff unlocked; a completed level awaiting review stays open for replay.
+  const unlocked = isLevelAccessible(levelNumber, progressRow);
   const lessonList = (lessons ?? []) as { id: string; ppt_url: string | null }[];
   const lessonCount = lessonList.length;
-  const lessonResourceUrl = lessonList.find((lesson) => lesson.ppt_url)?.ppt_url ?? null;
+  const lessonResourceUrl = sanitizeResourceUrl(lessonList.find((lesson) => lesson.ppt_url)?.ppt_url ?? null);
   const activityList = (activities ?? []) as ActivitySummary[];
 
   if (!unlocked) {

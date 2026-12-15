@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isUuid, requireTeacher } from "@/lib/server/auth";
+import { sanitizeResourceUrl } from "@/lib/activity-config";
 
 type CreateLessonPayload = {
   level_id: string;
@@ -12,34 +13,14 @@ type CreateLessonPayload = {
 };
 
 export async function POST(request: NextRequest) {
-  const supabase = await getSupabaseServerClient();
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { supabase, user } = auth;
 
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data: roleRecord } = await supabase
-    .from("app_user_roles")
-    .select("role")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (roleRecord?.role !== "teacher") {
-    return NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 });
-  }
-
-  const payload: CreateLessonPayload = await request.json();
+  const payload = (await request.json().catch(() => ({}))) as CreateLessonPayload;
   const title = typeof payload.title === "string" ? payload.title.trim() : "";
 
-  if (!payload.level_id || !title) {
+  if (!isUuid(payload.level_id) || !title) {
     return NextResponse.json({ error: "Missing required fields: level_id, title" }, { status: 400 });
   }
 
@@ -49,9 +30,9 @@ export async function POST(request: NextRequest) {
       .insert({
         level_id: payload.level_id,
         title,
-        summary: payload.summary?.trim() || null,
-        content_markdown: payload.content_markdown?.trim() || null,
-        ppt_url: payload.ppt_url?.trim() || null,
+        summary: typeof payload.summary === "string" ? payload.summary.trim() || null : null,
+        content_markdown: typeof payload.content_markdown === "string" ? payload.content_markdown.trim() || null : null,
+        ppt_url: sanitizeResourceUrl(payload.ppt_url),
         is_published: payload.is_published ?? false,
         created_by: user.id,
         sort_order: sortOrder,

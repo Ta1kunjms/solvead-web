@@ -15,9 +15,10 @@ type Props = {
     is_required: boolean;
   }>;
   activityId: string;
+  outputType?: string;
 };
 
-export function ActivityPlayerWrapper({ levelNumber, items, activityId }: Props) {
+export function ActivityPlayerWrapper({ levelNumber, items, activityId, outputType }: Props) {
   const router = useRouter();
 
   const handleComplete = (result: {
@@ -33,5 +34,5 @@ export function ActivityPlayerWrapper({ levelNumber, items, activityId }: Props)
     }
   };
 
-  return <ActivityPlayer activityId={activityId} items={items} onSubmitComplete={handleComplete} />;
+  return <ActivityPlayer activityId={activityId} outputType={outputType} items={items} onSubmitComplete={handleComplete} />;
 }

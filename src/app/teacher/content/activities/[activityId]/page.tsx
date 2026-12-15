@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import Link from "next/link";
 import { ActivityItemManager } from "../../../components/ActivityItemManager";
 import { ActivityEditorPanel } from "../../../components/ActivityEditorPanel";
@@ -59,7 +60,10 @@ export default async function EditActivityPage({ params }: { params: Promise<Par
     notFound();
   }
 
-  const { data: items } = await supabase
+  // Answer keys are hidden from the browser role; read them with the service role
+  // now that the caller is confirmed to be a teacher.
+  const itemsClient = getSupabaseAdmin() ?? supabase;
+  const { data: items } = await itemsClient
     .from("activity_items")
     .select("id, prompt, item_type, max_points, answer_key, explanation, scenario_tag, is_required, options_json, sort_order")
     .eq("activity_id", activityId)

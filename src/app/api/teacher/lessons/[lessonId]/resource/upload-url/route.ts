@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isUuid, requireTeacher } from "@/lib/server/auth";
 
 type Params = {
   lessonId: string;
@@ -32,27 +31,11 @@ function getExtension(fileName: string) {
 export async function GET(request: NextRequest, { params }: { params: Promise<Params> }) {
   const { lessonId } = await params;
 
-  const supabase = await getSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const { data: roleRecord } = await supabase
-    .from("app_user_roles")
-    .select("role")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (roleRecord?.role !== "teacher") {
-    return NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 });
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { supabase, admin } = auth;
+  if (!isUuid(lessonId)) {
+    return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
   }
 
   const fileName = request.nextUrl.searchParams.get("name")?.trim() ?? "";
@@ -75,16 +58,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Pa
     return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
   }
 
-  const admin = getSupabaseAdmin();
-  if (!admin) {
-    return NextResponse.json({ error: "Supabase admin not configured" }, { status: 500 });
-  }
 
   const path = `lessons/${lessonId}/resource${extension}`;
 
   const { data, error } = await admin.storage
     .from(RESOURCE_BUCKET)
-    .createSignedUploadUrl(path);
+    .createSignedUploadUrl(path, { upsert: true });
 
   if (error || !data) {
     return NextResponse.json(

@@ -55,7 +55,8 @@ export default function ProfileButton() {
 
     (async () => {
       try {
-        const { data: { user } = {} as any } = await supabase.auth.getUser();
+        const { data: authData } = await supabase.auth.getUser();
+        const user = authData?.user;
         if (!user?.id) return;
 
         const { data, error } = await supabase

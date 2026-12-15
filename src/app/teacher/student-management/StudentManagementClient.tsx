@@ -307,19 +307,8 @@ export default function StudentManagementClient() {
         const data = await response.json()
         throw new Error(data.error || "Failed to approve")
       }
-      setProgressByStudent((prev) => {
-        const list = prev[studentId] ?? []
-        return {
-          ...prev,
-          [studentId]: list.map((p) =>
-            p.level_number === levelNumber
-              ? { ...p, approval_status: "approved", unlocked: true }
-              : p.level_number === levelNumber + 1
-                ? { ...p, approval_status: "approved", unlocked: true }
-                : p,
-          ),
-        }
-      })
+      // Re-read the server's view instead of guessing (approval unlocks N+1 only).
+      await fetchStudentProgress(studentId)
       setShowApproveModal(false)
       setApproveNote("")
       setPendingApproval(null)
@@ -347,17 +336,7 @@ export default function StudentManagementClient() {
         const data = await response.json()
         throw new Error(data.error || "Failed to deny")
       }
-      setProgressByStudent((prev) => {
-        const list = prev[studentId] ?? []
-        return {
-          ...prev,
-          [studentId]: list.map((p) =>
-            p.level_number === levelNumber
-              ? { ...p, approval_status: "denied", unlocked: false }
-              : p,
-          ),
-        }
-      })
+      await fetchStudentProgress(studentId)
       setShowApproveModal(false)
       setApproveNote("")
       setPendingApproval(null)
@@ -471,20 +450,7 @@ export default function StudentManagementClient() {
       patchResults.forEach((result, index) => {
         if (result.status === "fulfilled") {
           succeeded += 1
-          const { studentId, nextLevel } = result.value
-          setProgressByStudent((prev) => {
-            const list = prev[studentId] ?? []
-            return {
-              ...prev,
-              [studentId]: list.map((p) =>
-                p.level_number === nextLevel
-                  ? { ...p, approval_status: "approved", unlocked: true }
-                  : p.level_number === nextLevel + 1
-                    ? { ...p, approval_status: "approved", unlocked: true }
-                    : p,
-              ),
-            }
-          })
+          void fetchStudentProgress(result.value.studentId)
         } else {
           failures.push({
             studentId: patchJobs[index]?.studentId ?? "unknown",

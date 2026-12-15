@@ -1,180 +1,99 @@
-import { NextRequest, NextResponse } from "next/server"
-import { getSupabaseServerClient } from "@/lib/supabase/server"
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { isUuid, jsonError, requireUser } from "@/lib/server/auth";
+import { notifyTeachers } from "@/lib/server/progression";
 
-export async function GET() {
-  try {
-    const supabase = await getSupabaseServerClient()
+const MIN_LENGTH = 10;
+const MAX_LENGTH = 2000;
 
-    if (!supabase) {
-      return NextResponse.json({ error: "Supabase not configured" }, { status: 500 })
-    }
+/**
+ * GET: active reflection prompts. Optional ?activityId= / ?levelId= narrows to
+ * prompts for that activity/level, falling back to the general prompts.
+ * Also returns the IDs of prompts the student has already answered.
+ */
+export async function GET(request: NextRequest) {
+  const ctx = await requireUser();
+  if (!ctx.ok) return ctx.response;
+  const { supabase, user } = ctx;
 
-    // Get authenticated user
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-    if (authError || !user) {
-      return NextResponse.json({ error: "Not authenticated" }, { status: 401 })
-    }
+  const url = new URL(request.url);
+  const activityId = url.searchParams.get("activityId");
+  const levelId = url.searchParams.get("levelId");
 
-    // Get reflection prompts for activities
-    const { data: prompts, error: promptsError } = await supabase
-      .from("reflection_prompts")
-      .select("id, prompt, activity_id, sort_order")
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true })
+  const { data: prompts, error } = await supabase
+    .from("reflection_prompts")
+    .select("id, prompt, activity_id, level_id, sort_order")
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true });
+  if (error) return jsonError(error.message, 500);
 
-    if (promptsError) {
-      return NextResponse.json({ error: promptsError.message }, { status: 500 })
-    }
+  const all = prompts ?? [];
+  const specific = all.filter(
+    (prompt) => (activityId && prompt.activity_id === activityId) || (levelId && prompt.level_id === levelId),
+  );
+  const general = all.filter((prompt) => !prompt.activity_id && !prompt.level_id);
 
-    return NextResponse.json({ prompts })
-  } catch (error) {
-    console.error("Error fetching reflection prompts:", error)
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 })
-  }
+  const { data: answered } = await supabase.from("reflection_responses").select("prompt_id").eq("student_id", user.id);
+
+  return NextResponse.json({
+    prompts: specific.length > 0 ? specific : general,
+    answered_prompt_ids: ((answered ?? []) as Array<{ prompt_id: string }>).map((row) => row.prompt_id),
+  });
 }
 
 export async function POST(request: NextRequest) {
-  try {
-    const supabase = await getSupabaseServerClient()
+  const ctx = await requireUser();
+  if (!ctx.ok) return ctx.response;
+  const { supabase, user } = ctx;
 
-    if (!supabase) {
-      return NextResponse.json({ error: "Supabase not configured" }, { status: 500 })
-    }
+  const body = (await request.json().catch(() => ({}))) as { promptId?: unknown; responseText?: unknown };
+  const promptId = typeof body.promptId === "string" ? body.promptId : "";
+  const responseText = typeof body.responseText === "string" ? body.responseText.trim() : "";
 
-    // Get authenticated user
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-    if (authError || !user) {
-      return NextResponse.json({ error: "Not authenticated" }, { status: 401 })
-    }
-
-    const body = await request.json()
-    const { promptId, responseText } = body
-
-    if (!promptId || !responseText) {
-      return NextResponse.json(
-        { error: "Missing required fields: promptId, responseText" },
-        { status: 400 }
-      )
-    }
-
-    // Validate response length
-    if (responseText.length < 10 || responseText.length > 2000) {
-      return NextResponse.json(
-        { error: "Response must be between 10 and 2000 characters" },
-        { status: 400 }
-      )
-    }
-
-    // Insert or update reflection response (upsert via unique constraint)
-    const { data: response, error: insertError } = await supabase
-      .from("reflection_responses")
-      .upsert(
-        {
-          prompt_id: promptId,
-          student_id: user.id,
-          response_text: responseText,
-        },
-        { onConflict: "prompt_id,student_id" }
-      )
-      .select()
-      .single()
-
-    if (insertError) {
-      console.error("Error inserting reflection response:", insertError)
-      return NextResponse.json({ error: insertError.message }, { status: 500 })
-    }
-
-    // Notify the student's teacher(s) that a reflection needs review.
-    try {
-      const { data: promptRow, error: promptLookupError } = await supabase
-        .from("reflection_prompts")
-        .select("id, prompt, level_id")
-        .eq("id", promptId)
-        .maybeSingle()
-
-      if (promptLookupError) {
-        console.error("Failed to look up reflection prompt for teacher notification", promptLookupError)
-      }
-
-      const { data: classRows, error: classLookupError } = await supabase
-        .from("class_students")
-        .select("classes!inner(teacher_id)")
-        .eq("student_id", user.id)
-        .eq("is_active", true)
-
-      if (classLookupError) {
-        console.error("Failed to look up teacher IDs for reflection notification", classLookupError)
-      }
-
-      const teacherIds = new Set<string>()
-      for (const row of classRows ?? []) {
-        const classInfo = (row as { classes?: { teacher_id?: string } | { teacher_id?: string }[] | null }).classes
-        const teacherId = Array.isArray(classInfo) ? classInfo[0]?.teacher_id : classInfo?.teacher_id
-        if (teacherId) {
-          teacherIds.add(teacherId)
-        }
-      }
-
-      if (teacherIds.size === 0) {
-        console.warn("No teacher found for reflection submission notification", { studentId: user.id, promptId })
-      } else {
-        const studentProfile = await supabase
-          .from("player_profiles")
-          .select("first_name, last_name")
-          .eq("user_id", user.id)
-          .maybeSingle()
-
-        const studentName = studentProfile.data
-          ? `${studentProfile.data.first_name ?? "Student"} ${studentProfile.data.last_name ?? ""}`.trim()
-          : "Student"
-
-        const promptText = typeof promptRow?.prompt === "string" ? promptRow.prompt : "a reflection"
-        const shortPrompt = promptText.length > 120 ? `${promptText.slice(0, 117)}...` : promptText
-        const levelSuffix = promptRow?.level_id ? " for this level" : ""
-        const message = `${studentName} submitted a reflection${levelSuffix}: ${shortPrompt}`
-
-        const notifications = Array.from(teacherIds).map((teacherId) => ({
-          teacher_id: teacherId,
-          student_id: user.id,
-          level_id: promptRow?.level_id ?? null,
-          type: "flagged_reflection",
-          message,
-          is_read: false,
-          created_at: new Date().toISOString(),
-        }))
-
-        const { error: notificationInsertError } = await supabase.from("teacher_notifications").insert(notifications)
-
-        if (notificationInsertError) {
-          console.error("Failed to create teacher reflection notification", {
-            error: notificationInsertError,
-            studentId: user.id,
-            teacherIds: Array.from(teacherIds),
-            promptId,
-            message,
-          })
-        }
-      }
-    } catch (notifError) {
-      console.error("Unexpected error while creating reflection notification", {
-        error: notifError,
-        studentId: user.id,
-        promptId,
-      })
-    }
-
-    return NextResponse.json(
-      { message: "Reflection response saved successfully", response },
-      { status: 201 }
-    )
-  } catch (error) {
-    console.error("Error submitting reflection response:", error)
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 })
+  if (!isUuid(promptId) || !responseText) {
+    return jsonError("Missing required fields: promptId, responseText", 400);
   }
+  if (responseText.length < MIN_LENGTH || responseText.length > MAX_LENGTH) {
+    return jsonError(`Response must be between ${MIN_LENGTH} and ${MAX_LENGTH} characters`, 400);
+  }
+
+  const { data: prompt } = await supabase
+    .from("reflection_prompts")
+    .select("id, prompt, level_id, is_active")
+    .eq("id", promptId)
+    .maybeSingle();
+  if (!prompt || !prompt.is_active) return jsonError("Reflection prompt not found", 404);
+
+  const { data: existing } = await supabase
+    .from("reflection_responses")
+    .select("id, reviewed_by")
+    .eq("prompt_id", promptId)
+    .eq("student_id", user.id)
+    .maybeSingle();
+  if (existing?.reviewed_by) {
+    return jsonError("Your teacher has already reviewed this reflection, so it can no longer be changed.", 409);
+  }
+
+  // Students write their own reflections (allowed by RLS).
+  const { data: saved, error: saveError } = await supabase
+    .from("reflection_responses")
+    .upsert({ prompt_id: promptId, student_id: user.id, response_text: responseText }, { onConflict: "prompt_id,student_id" })
+    .select("id, prompt_id, response_text, created_at")
+    .single();
+  if (saveError) return jsonError("Could not save your reflection. Please try again.", 500);
+
+  const admin = getSupabaseAdmin();
+  if (admin) {
+    const { data: profile } = await admin.from("player_profiles").select("first_name, last_name").eq("user_id", user.id).maybeSingle();
+    const studentName = profile ? `${profile.first_name ?? "Student"} ${profile.last_name ?? ""}`.trim() : "A student";
+    const shortPrompt = prompt.prompt.length > 120 ? `${prompt.prompt.slice(0, 117)}...` : prompt.prompt;
+    await notifyTeachers(admin, {
+      studentId: user.id,
+      levelId: prompt.level_id ?? null,
+      type: "flagged_reflection",
+      message: `${studentName} submitted a reflection: ${shortPrompt}`,
+    });
+  }
+
+  return NextResponse.json({ message: "Reflection response saved successfully", response: saved }, { status: 201 });
 }

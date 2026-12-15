@@ -1,263 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
-import AdmZip from "adm-zip";
+import { isUuid, jsonError, requireTeacher } from "@/lib/server/auth";
+import { ACTIVITY_HTML_BUCKET, isSafeRelativePath } from "@/lib/activity-files";
+import { listAllObjects, publishActivityContent, removeActivityContent, removeObjects } from "@/lib/server/activity-storage";
 
-type Params = {
-  activityId: string;
-};
+type Params = { activityId: string };
 
-const HTML_BUCKET = "activity-html";
-
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient();
-
-  if (!supabase) {
-    return { supabase: null, userId: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) };
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
-  }
-
-  const { data: roleRecord } = await supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle();
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) };
-  }
-
-  return { supabase, userId: user.id, error: null };
-}
-
-async function verifyActivityAccess(
-  supabase: NonNullable<Awaited<ReturnType<typeof getSupabaseServerClient>>>,
-  activityId: string,
-  userId: string,
-) {
-  const { data: activity } = await supabase
-    .from("activities")
-    .select("id")
-    .eq("id", activityId)
-    .maybeSingle();
-
-  return !!activity;
-}
-
-async function cleanOldFiles(supabase: NonNullable<Awaited<ReturnType<typeof getSupabaseServerClient>>>, activityId: string) {
-  const prefix = `activities/${activityId}`;
-  await supabase.storage.from(HTML_BUCKET).remove([`${prefix}/activity.html`]).catch(() => {});
-
-  const { data: assets } = await supabase.storage.from(HTML_BUCKET).list(`${prefix}/assets`);
-  if (assets && assets.length > 0) {
-    const assetPaths = assets.map((a) => `${prefix}/assets/${a.name}`);
-    await supabase.storage.from(HTML_BUCKET).remove(assetPaths).catch(() => {});
-  }
-}
-
-function findMainHtml(zip: AdmZip): { entry: AdmZip.IZipEntry; content: string } | null {
-  const entries = zip.getEntries();
-  let best: AdmZip.IZipEntry | null = null;
-
-  for (const entry of entries) {
-    if (!entry.isDirectory && /\.html?$/i.test(entry.name)) {
-      if (!best || entry.entryName.split("/").length < best.entryName.split("/").length) {
-        best = entry;
-      }
-    }
-  }
-
-  if (!best) return null;
-  return { entry: best, content: best.getData().toString("utf-8") };
-}
-
-function getContentType(filename: string): string {
-  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  const types: Record<string, string> = {
-    ogg: "audio/ogg",
-    mp3: "audio/mpeg",
-    wav: "audio/wav",
-    mp4: "video/mp4",
-    webm: "video/webm",
-    png: "image/png",
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    gif: "image/gif",
-    svg: "image/svg+xml",
-    webp: "image/webp",
-    css: "text/css",
-    js: "application/javascript",
-    json: "application/json",
-    html: "text/html; charset=utf-8",
-    htm: "text/html; charset=utf-8",
-    woff: "font/woff",
-    woff2: "font/woff2",
-    ttf: "font/ttf",
-    eot: "application/vnd.ms-fontobject",
-    txt: "text/plain",
-    pdf: "application/pdf",
-    zip: "application/zip",
-  };
-  return types[ext] ?? "application/octet-stream";
-}
-
+/**
+ * Finalizes a signed upload: validates the staged file, publishes it into a new
+ * version folder, switches activities.html_url, then deletes older content.
+ * If anything fails before the switch, the previous version keeps working.
+ */
 export async function POST(request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher();
-  if (auth.error) return auth.error;
-
-  const { supabase, userId } = auth;
-  if (!supabase) return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
+  if (!auth.ok) return auth.response;
+  const { admin } = auth;
 
   const { activityId } = await params;
+  if (!isUuid(activityId)) return jsonError("Activity not found", 404);
 
-  if (!(await verifyActivityAccess(supabase, activityId, userId))) {
-    return NextResponse.json({ error: "Activity not found" }, { status: 404 });
-  }
+  const { data: activity } = await admin.from("activities").select("id").eq("id", activityId).maybeSingle();
+  if (!activity) return jsonError("Activity not found", 404);
 
-  let body: { storagePath?: string };
+  let body: { storagePath?: unknown };
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    return jsonError("Invalid JSON body", 400);
   }
 
-  const { storagePath } = body;
-  if (!storagePath || typeof storagePath !== "string") {
-    return NextResponse.json({ error: "storagePath is required" }, { status: 400 });
+  const storagePath = typeof body.storagePath === "string" ? body.storagePath : "";
+  const stagingPrefix = `activities/${activityId}/uploads/`;
+  if (!storagePath.startsWith(stagingPrefix) || !isSafeRelativePath(storagePath)) {
+    return jsonError("storagePath does not belong to this activity", 400);
   }
 
-  const { data: exists } = await supabase.storage
-    .from(HTML_BUCKET)
-    .exists(storagePath);
+  const { data: file, error: downloadError } = await admin.storage.from(ACTIVITY_HTML_BUCKET).download(storagePath);
+  if (downloadError || !file) return jsonError("Uploaded file not found in storage", 404);
 
-  if (!exists) {
-    return NextResponse.json({ error: "Uploaded file not found in storage" }, { status: 404 });
-  }
+  const fileName = storagePath.slice(storagePath.lastIndexOf("/") + 1);
+  const result = await publishActivityContent(admin, activityId, fileName, Buffer.from(await file.arrayBuffer()));
 
-  const fileName = storagePath.split("/").pop()?.toLowerCase() ?? "";
+  // The staged upload is no longer needed either way.
+  await removeObjects(admin, ACTIVITY_HTML_BUCKET, [storagePath]);
 
-  await cleanOldFiles(supabase, activityId);
+  if (!result.ok) return jsonError(result.error, 400);
 
-  if (fileName.endsWith(".zip")) {
-    const { data: fileData, error: downloadError } = await supabase.storage
-      .from(HTML_BUCKET)
-      .download(storagePath);
-
-    if (downloadError || !fileData) {
-      return NextResponse.json({ error: "Failed to download ZIP from storage" }, { status: 500 });
-    }
-
-    const fileBuffer = Buffer.from(await fileData.arrayBuffer());
-    let zip: AdmZip;
-    try {
-      zip = new AdmZip(fileBuffer);
-    } catch {
-      return NextResponse.json({ error: "Invalid ZIP file" }, { status: 400 });
-    }
-
-    const mainHtml = findMainHtml(zip);
-    if (!mainHtml) {
-      return NextResponse.json({ error: "No HTML file found in ZIP" }, { status: 400 });
-    }
-
-    const htmlPath = `activities/${activityId}/activity.html`;
-    const { error: htmlUploadError } = await supabase.storage
-      .from(HTML_BUCKET)
-      .upload(htmlPath, Buffer.from(mainHtml.content, "utf-8"), {
-        contentType: "text/html; charset=utf-8",
-        cacheControl: "no-cache",
-        upsert: true,
-      });
-
-    if (htmlUploadError) {
-      return NextResponse.json({ error: htmlUploadError.message }, { status: 500 });
-    }
-
-    const uploadPromises: Promise<unknown>[] = [];
-    const entries = zip.getEntries();
-
-    for (const entry of entries) {
-      if (entry.isDirectory) continue;
-      if (entry.entryName === mainHtml.entry.entryName) continue;
-
-      const relativePath = entry.entryName;
-      const assetPath = `activities/${activityId}/assets/${relativePath}`;
-      const data = entry.getData();
-
-      uploadPromises.push(
-        supabase.storage.from(HTML_BUCKET).upload(assetPath, data, {
-          contentType: getContentType(entry.name),
-          cacheControl: "public, max-age=31536000, immutable",
-          upsert: true,
-        }),
-      );
-    }
-
-    const results = await Promise.allSettled(uploadPromises);
-    const failed = results.filter((r) => r.status === "rejected");
-    if (failed.length > 0) {
-      console.error(`[confirm-zip] ${failed.length} asset(s) failed to upload for activity ${activityId}`);
-    }
-
-    await supabase.storage.from(HTML_BUCKET).remove([storagePath]).catch(() => {});
-
-    const { error: updateError } = await supabase
-      .from("activities")
-      .update({ html_url: `/api/activities/${activityId}/html` })
-      .eq("id", activityId);
-
-    if (updateError) {
-      return NextResponse.json({ error: updateError.message }, { status: 500 });
-    }
-
-    return NextResponse.json({
-      success: true,
-      htmlUrl: `/api/activities/${activityId}/html`,
-    }, { status: 200 });
-  }
-
-  if (!fileName.endsWith(".html") && !fileName.endsWith(".htm")) {
-    return NextResponse.json({ error: "Only .html, .htm, or .zip files are supported" }, { status: 400 });
-  }
-
-  const { data: fileData, error: downloadError } = await supabase.storage
-    .from(HTML_BUCKET)
-    .download(storagePath);
-
-  if (downloadError || !fileData) {
-    return NextResponse.json({ error: "Failed to download file from storage" }, { status: 500 });
-  }
-
-  const htmlPath = `activities/${activityId}/activity.html`;
-  const fileBuffer = Buffer.from(await fileData.arrayBuffer());
-
-  const { error: uploadError } = await supabase.storage
-    .from(HTML_BUCKET)
-    .upload(htmlPath, fileBuffer, {
-      contentType: "text/html; charset=utf-8",
-      cacheControl: "no-cache",
-      upsert: true,
-    });
-
-  if (uploadError) {
-    return NextResponse.json({ error: uploadError.message }, { status: 500 });
-  }
-
-  await supabase.storage.from(HTML_BUCKET).remove([storagePath]).catch(() => {});
-
-  const { error: updateError } = await supabase
-    .from("activities")
-    .update({ html_url: `/api/activities/${activityId}/html` })
-    .eq("id", activityId);
-
+  const { error: updateError } = await admin.from("activities").update({ html_url: result.htmlUrl }).eq("id", activityId);
   if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 });
+    // Roll back only the new version; the previous one is still referenced.
+    const newFiles = await listAllObjects(admin, ACTIVITY_HTML_BUCKET, `activities/${activityId}/${result.version}`);
+    await removeObjects(admin, ACTIVITY_HTML_BUCKET, newFiles);
+    return jsonError(updateError.message, 500);
   }
 
-  return NextResponse.json({
-    success: true,
-    htmlUrl: `/api/activities/${activityId}/html`,
-  }, { status: 200 });
+  // Delete previous versions, legacy files and leftover staging uploads.
+  await removeActivityContent(admin, activityId, result.version);
+
+  return NextResponse.json({ success: true, htmlUrl: result.htmlUrl, files: result.fileCount });
 }

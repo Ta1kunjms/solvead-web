@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getSupabaseServerClient } from "@/lib/supabase/server"
+import { isUuid, jsonError, requireTeacher } from "@/lib/server/auth"
 
 type Params = {
   classId: string
@@ -42,43 +42,19 @@ type RosterRecord = {
   best_score: number | null
 }
 
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient()
-
-  if (!supabase) {
-    return { supabase: null, userId: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) }
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) }
-  }
-
-  const { data: roleRecord } = await supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle()
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) }
-  }
-
-  return { supabase, userId: user.id, error: null }
-}
-
 export async function GET(_request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  if (!auth.ok) return auth.response
 
-  const { supabase } = auth
+  const { supabase, user } = auth
   const { classId } = await params
+  if (!isUuid(classId)) return jsonError("Class not found", 404)
 
   const { data: classRow, error: classError } = await supabase
     .from("classes")
     .select("id, class_name, section, grade_level, archived, created_at, updated_at")
     .eq("id", classId)
+    .eq("teacher_id", user.id)
     .maybeSingle<ClassRecord>()
 
   if (classError) {
@@ -162,13 +138,12 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<P
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  if (!auth.ok) return auth.response
 
-  const { supabase } = auth
+  const { supabase, user } = auth
   const { classId } = await params
-  const body = await request.json()
+  if (!isUuid(classId)) return jsonError("Class not found", 404)
+  const body = await request.json().catch(() => ({}))
 
   const updates: Record<string, string | boolean | null> = {}
 
@@ -193,6 +168,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     .from("classes")
     .update(updates)
     .eq("id", classId)
+    .eq("teacher_id", user.id)
     .select("id, class_name, section, grade_level, archived, created_at, updated_at")
     .maybeSingle<ClassRecord>()
 

@@ -1,199 +1,108 @@
-import { NextRequest } from "next/server"
-import * as submitHtmlRoute from "../../src/app/api/activities/submit-html-result/route"
-import { applyPassedActivityOutcome } from "../../src/lib/activity-outcomes"
+import { NextRequest } from 'next/server'
+import * as route from '../../src/app/api/activities/submit-html-result/route'
+import { createSupabaseMock, type RecordedQuery } from '../helpers/supabase-mock'
 
-const getSupabaseServerClientMock = jest.fn()
+const serverClient = jest.fn()
+const adminClient = jest.fn()
+jest.mock('../../src/lib/supabase/server', () => ({ getSupabaseServerClient: () => serverClient() }))
+jest.mock('../../src/lib/supabase/admin', () => ({ getSupabaseAdmin: () => adminClient() }))
 
-jest.mock("../../src/lib/supabase/server", () => ({
-  getSupabaseServerClient: () => getSupabaseServerClientMock(),
-}))
+const ACTIVITY_ID = '77777777-7777-4777-8777-777777777777'
+const SESSION = 'session-abcdef123'
 
-jest.mock("../../src/lib/activity-outcomes", () => ({
-  applyPassedActivityOutcome: jest.fn(),
-}))
+type Options = { outputType?: string; unlocked?: boolean; duplicate?: boolean; activityType?: string }
 
-const makePngFile = (name: string, byteLength = 16) => {
-  const bytes = new Uint8Array(byteLength)
-  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
-  bytes.set([0x57, 0x45, 0x42, 0x50], 8)
-  return new File([bytes], name, { type: "image/png" })
-}
-
-const makeSupabase = () => {
-  const activityLookupChain = {
-    select: jest.fn().mockReturnThis(),
-    eq: jest.fn().mockReturnThis(),
-    maybeSingle: jest.fn().mockResolvedValue({
-      data: { id: "activity-1", level_id: "level-1", passing_score: 70 },
-      error: null,
-    }),
-  }
-
-  const existingAttemptChain = {
-    select: jest.fn().mockReturnThis(),
-    eq: jest.fn().mockReturnThis(),
-    order: jest.fn().mockReturnThis(),
-    limit: jest.fn().mockReturnThis(),
-    maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
-  }
-
-  const insertAttemptChain = {
-    select: jest.fn().mockReturnThis(),
-    single: jest.fn().mockResolvedValue({ data: { id: "attempt-1" }, error: null }),
-  }
-
-  const from = jest.fn((table: string) => {
-    if (table === "activities") {
-      return activityLookupChain
-    }
-
-    if (table === "activity_attempts") {
-      return {
-        ...existingAttemptChain,
-        update: jest.fn().mockReturnThis(),
-        insert: jest.fn().mockReturnValue(insertAttemptChain),
-      }
-    }
-
-    if (table === "activity_attempt_answers") {
-      return {
-        insert: jest.fn().mockResolvedValue({ data: null, error: null }),
-      }
-    }
-
-    return {
-      select: jest.fn().mockReturnThis(),
-      eq: jest.fn().mockReturnThis(),
-      maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
-      insert: jest.fn().mockResolvedValue({ data: null, error: null }),
-      update: jest.fn().mockReturnThis(),
-      upsert: jest.fn().mockResolvedValue({ data: null, error: null }),
-      order: jest.fn().mockReturnThis(),
-    }
-  })
-
-  return {
-    auth: {
-      getUser: jest.fn().mockResolvedValue({ data: { user: { id: "student-1" } }, error: null }),
-    },
-    from,
-    storage: {
-      from: jest.fn().mockReturnValue({
-        upload: jest.fn().mockResolvedValue({ data: null, error: null }),
-        remove: jest.fn().mockResolvedValue({ data: null, error: null }),
+function buildAdmin({ outputType = 'none', unlocked = true, duplicate = false, activityType = 'game' }: Options = {}) {
+  return createSupabaseMock({
+    tables: {
+      activities: (query: RecordedQuery) =>
+        query.single
+          ? {
+              data: {
+                id: ACTIVITY_ID,
+                level_id: 'level-2',
+                activity_type: activityType,
+                output_type: outputType,
+                passing_score: 70,
+                is_published: true,
+                levels: { level_number: 2 },
+              },
+            }
+          : { data: [{ id: ACTIVITY_ID }] },
+      level_progress: () => ({
+        data: { level_number: 2, unlocked, completed: false, approval_status: 'pending', approval_at: null, best_score: null },
       }),
+      activity_attempts: (query: RecordedQuery) => {
+        if (query.op === 'insert') return { data: null }
+        if (query.single) return { data: duplicate ? { id: 'existing', score: 8, max_score: 10, passed: true } : null }
+        return { data: [{ activity_id: ACTIVITY_ID }] }
+      },
+      user_rewards: () => ({ data: null }),
+      badges: () => ({ data: null }),
+      class_students: () => ({ data: [] }),
     },
-  }
+  })
 }
 
-describe("activities submit html result api", () => {
+const form = (fields: Record<string, string | Blob>) => {
+  const data = new FormData()
+  for (const [key, value] of Object.entries(fields)) data.append(key, value)
+  return new NextRequest('http://localhost/api/activities/submit-html-result', { method: 'POST', body: data })
+}
+
+const baseFields = { activity_id: ACTIVITY_ID, session_id: SESSION, score: '8', max_score: '10' }
+
+describe('POST /api/activities/submit-html-result', () => {
   beforeEach(() => {
-    getSupabaseServerClientMock.mockReset()
-    ;(applyPassedActivityOutcome as jest.Mock).mockReset()
+    serverClient.mockResolvedValue(createSupabaseMock({ user: { id: 'student-1' } }))
   })
 
-  it("returns a clear error when the screenshot is missing", async () => {
-    getSupabaseServerClientMock.mockResolvedValue({
-      auth: {
-        getUser: jest.fn().mockResolvedValue({ data: { user: { id: "student-1" } }, error: null }),
-      },
-      from: jest.fn(),
-      storage: { from: jest.fn() },
-    })
+  it('requires authentication', async () => {
+    serverClient.mockResolvedValue(createSupabaseMock({ user: null }))
+    adminClient.mockReturnValue(buildAdmin())
+    expect((await route.POST(form(baseFields))).status).toBe(401)
+  })
 
-    const formData = new FormData()
-    formData.append("activity_id", "activity-1")
-    formData.append("session_id", "session-1")
-    formData.append("score", "80")
-    formData.append("max_score", "100")
+  it('rejects submissions for locked levels', async () => {
+    adminClient.mockReturnValue(buildAdmin({ unlocked: false }))
+    expect((await route.POST(form(baseFields))).status).toBe(403)
+  })
 
-    const response = await submitHtmlRoute.POST(
-      new NextRequest("http://localhost/api/activities/submit-html-result", {
-        method: "POST",
-        body: formData,
-      }),
-    )
-
+  it('returns a clear error when a photo is required but missing', async () => {
+    adminClient.mockReturnValue(buildAdmin({ outputType: 'photo' }))
+    const response = await route.POST(form(baseFields))
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "Screenshot is required" })
+    expect((await response.json()).error).toBe('Photo upload required')
   })
 
-  it("rejects oversize screenshots", async () => {
-    getSupabaseServerClientMock.mockResolvedValue({
-      auth: {
-        getUser: jest.fn().mockResolvedValue({ data: { user: { id: "student-1" } }, error: null }),
-      },
-      from: jest.fn(),
-      storage: { from: jest.fn() },
-    })
-
-    const formData = new FormData()
-    formData.append("activity_id", "activity-1")
-    formData.append("session_id", "session-1")
-    formData.append("score", "80")
-    formData.append("max_score", "100")
-    formData.append("screenshot", new File([new Uint8Array(8_388_609)], "shot.png", { type: "image/png" }))
-
-    const response = await submitHtmlRoute.POST(
-      new NextRequest("http://localhost/api/activities/submit-html-result", {
-        method: "POST",
-        body: formData,
-      }),
-    )
-
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: "Screenshot must be 8MB or smaller" })
-  })
-
-  it("creates an attempt for a valid html result payload", async () => {
-    getSupabaseServerClientMock.mockResolvedValue(makeSupabase())
-
-    const formData = new FormData()
-    formData.append("activity_id", "activity-1")
-    formData.append("session_id", "session-1")
-    formData.append("score", "65")
-    formData.append("max_score", "100")
-    formData.append("points", "65")
-    formData.append("passed", "false")
-    formData.append("screenshot", makePngFile("result.png"))
-
-    const response = await submitHtmlRoute.POST(
-      new NextRequest("http://localhost/api/activities/submit-html-result", {
-        method: "POST",
-        body: formData,
-      }),
-    )
-
-    expect(response.status).toBe(200)
-
+  it('is idempotent per session', async () => {
+    const admin = buildAdmin({ duplicate: true })
+    adminClient.mockReturnValue(admin)
+    const response = await route.POST(form(baseFields))
     const body = await response.json()
-    expect(body.attempt_id).toBe("attempt-1")
-    expect(body.passed).toBe(false)
-    expect(body.score).toBe(65)
-    expect(body.total_points).toBe(65)
-    expect(applyPassedActivityOutcome).not.toHaveBeenCalled()
+    expect(body.duplicate).toBe(true)
+    expect(admin.log.some((q) => q.table === 'activity_attempts' && q.op === 'insert')).toBe(false)
   })
 
-  it("applies progression when screenshot submission succeeds and the result passes", async () => {
-    getSupabaseServerClientMock.mockResolvedValue(makeSupabase())
+  it('inserts a new attempt (never overwrites history) and awards points once when passing', async () => {
+    const admin = buildAdmin()
+    adminClient.mockReturnValue(admin)
 
-    const formData = new FormData()
-    formData.append("activity_id", "activity-1")
-    formData.append("session_id", "session-2")
-    formData.append("score", "100")
-    formData.append("max_score", "100")
-    formData.append("points", "100")
-    formData.append("passed", "1")
-    formData.append("screenshot", makePngFile("result.png"))
-
-    const response = await submitHtmlRoute.POST(
-      new NextRequest("http://localhost/api/activities/submit-html-result", {
-        method: "POST",
-        body: formData,
-      }),
-    )
-
+    const response = await route.POST(form(baseFields))
     expect(response.status).toBe(200)
-    expect(applyPassedActivityOutcome).toHaveBeenCalledTimes(1)
+    const body = await response.json()
+    expect(body).toMatchObject({ passed: true, score: 80 })
+
+    const insert = admin.log.find((q) => q.table === 'activity_attempts' && q.op === 'insert')!
+    expect(insert.payload).toMatchObject({ session_id: SESSION, score: 8, max_score: 10, passed: true })
+    expect(admin.log.some((q) => q.table === 'activity_attempts' && q.op === 'update')).toBe(false)
+
+    const reward = admin.log.find((q) => q.table === 'user_rewards' && q.op === 'insert')!
+    expect(reward.payload).toMatchObject({ reward_type: 'points', points: 10, activity_id: ACTIVITY_ID })
+  })
+
+  it('rejects a non-positive max_score for graded activities', async () => {
+    adminClient.mockReturnValue(buildAdmin())
+    expect((await route.POST(form({ ...baseFields, max_score: '0' }))).status).toBe(400)
   })
 })

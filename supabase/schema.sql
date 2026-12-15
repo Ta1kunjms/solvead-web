@@ -1,3 +1,8 @@
+-- SolveAd full schema (source of truth for a fresh project).
+-- Re-runnable. Reflects every migration in supabase/migrations up to 20261216.
+-- Security model: the browser (anon key + user JWT) may only READ student data;
+-- progress, attempts and rewards are written by API routes using the service role.
+
 create extension if not exists pgcrypto;
 
 create table if not exists public.player_profiles (
@@ -87,7 +92,12 @@ create table if not exists public.activities (
   title text not null,
   instructions text,
   html_url text,
-  activity_type text not null check (activity_type in ('quiz', 'problem_solving', 'reflection', 'mixed')),
+  activity_type text not null check (activity_type in (
+    'quiz', 'graded', 'motivation', 'reading', 'reference',
+    'game', 'other', 'problem_solving', 'reflection', 'mixed'
+  )),
+  output_type text not null default 'none' check (output_type in ('none', 'photo', 'file', 'text')),
+  button_label varchar(50) not null default 'Open Activity',
   is_required boolean not null default true,
   is_published boolean not null default false,
   passing_score int not null default 70 check (passing_score between 0 and 100),
@@ -134,9 +144,21 @@ create table if not exists public.activity_attempts (
   screenshot_mime_type text,
   screenshot_size_bytes int,
   screenshot_uploaded_at timestamptz,
+  text_response text,
+  session_id text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.activity_attempts
+  add column if not exists text_response text;
+
+alter table public.activity_attempts
+  add column if not exists session_id text;
+
+create unique index if not exists activity_attempts_session_unique
+  on public.activity_attempts (student_id, activity_id, session_id)
+  where session_id is not null;
 
 alter table public.activity_attempts
   add column if not exists screenshot_path text;
@@ -179,6 +201,7 @@ create table if not exists public.user_rewards (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   level_id uuid references public.levels(id) on delete set null,
+  activity_id uuid references public.activities(id) on delete set null,
   badge_id uuid references public.badges(id) on delete set null,
   reward_type text not null check (reward_type in ('points', 'badge', 'star')),
   points int,
@@ -189,6 +212,17 @@ create table if not exists public.user_rewards (
 
 create index if not exists user_rewards_user_created_idx
   on public.user_rewards (user_id, created_at desc);
+
+-- Each reward is granted at most once (points per activity, star per level, badge per badge).
+create unique index if not exists user_rewards_points_once
+  on public.user_rewards (user_id, activity_id)
+  where reward_type = 'points' and activity_id is not null;
+create unique index if not exists user_rewards_star_once
+  on public.user_rewards (user_id, level_id)
+  where reward_type = 'star' and level_id is not null;
+create unique index if not exists user_rewards_badge_once
+  on public.user_rewards (user_id, badge_id)
+  where reward_type = 'badge' and badge_id is not null;
 
 create table if not exists public.reflection_prompts (
   id uuid primary key default gen_random_uuid(),
@@ -262,7 +296,7 @@ create table if not exists public.level_progress (
   level_number int not null check (level_number between 1 and 15),
   unlocked boolean not null default false,
   completed boolean not null default false,
-  approval_status text not null default 'approved' check (approval_status in ('pending', 'approved', 'denied')),
+  approval_status text not null default 'pending' check (approval_status in ('pending', 'approved', 'denied')),
   approval_by uuid references auth.users(id),
   approval_at timestamptz,
   approval_note text,
@@ -318,9 +352,71 @@ as $$
     select 1
     from public.classes c
     where c.id = target_class
-      and (c.teacher_id = target_user or public.is_teacher(target_user))
+      and c.teacher_id = target_user
+      and public.is_teacher(target_user)
   );
 $$;
+
+-- True when the current user is a teacher with target_student actively enrolled
+-- in one of their classes. Every teacher-side policy on student data uses this.
+create or replace function public.teaches_student(target_student uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select target_student is not null
+    and public.is_teacher()
+    and exists (
+      select 1
+      from public.class_students cs
+      join public.classes c on c.id = cs.class_id
+      where cs.student_id = target_student
+        and cs.is_active
+        and c.teacher_id = auth.uid()
+    );
+$$;
+
+-- Storage objects are stored under "<student uuid>/..."; false for non-uuid paths.
+create or replace function public.teaches_student_path(object_name text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  sid uuid;
+begin
+  begin
+    sid := split_part(object_name, '/', 1)::uuid;
+  exception when others then
+    return false;
+  end;
+  return public.teaches_student(sid);
+end;
+$$;
+
+-- Every new auth user starts as a student. Teachers are promoted server-side.
+create or replace function public.handle_new_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.app_user_roles (user_id, role)
+  values (new.id, 'student')
+  on conflict (user_id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_auth_user();
 
 create or replace function public.leaderboard_top_students(limit_count int default 10)
 returns table (
@@ -404,10 +500,15 @@ as $$
     pp.onboarding_complete,
     pp.created_at
   from public.player_profiles pp
-  inner join public.app_user_roles aur
-    on aur.user_id = pp.user_id
-   and aur.role = 'student'
   where public.is_teacher()
+    and exists (
+      select 1
+      from public.class_students cs
+      join public.classes c on c.id = cs.class_id
+      where cs.student_id = pp.user_id
+        and cs.is_active
+        and c.teacher_id = auth.uid()
+    )
   order by pp.created_at desc, pp.last_name asc, pp.first_name asc;
 $$;
 
@@ -499,7 +600,10 @@ grant execute on function public.seed_level_progress_for_new_user() to authentic
 
 grant execute on function public.is_teacher(uuid) to authenticated;
 grant execute on function public.user_manages_class(uuid, uuid) to authenticated;
-grant execute on function public.leaderboard_top_students(int) to authenticated;
+-- The leaderboard is built server-side (class-scoped); the global RPC is not exposed.
+revoke execute on function public.leaderboard_top_students(int) from public, anon, authenticated;
+grant execute on function public.teaches_student(uuid) to authenticated;
+grant execute on function public.teaches_student_path(text) to authenticated;
 grant execute on function public.teacher_visible_students() to authenticated;
 
 drop policy if exists "player_profiles_owner_access" on public.player_profiles;
@@ -509,65 +613,12 @@ create policy "player_profiles_owner_access"
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
-drop policy if exists "player_profiles_teacher_read" on public.player_profiles;
-create policy "player_profiles_teacher_read"
-  on public.player_profiles
-  for select
-  using (public.is_teacher());
-
 drop policy if exists "user_preferences_owner_access" on public.user_preferences;
 create policy "user_preferences_owner_access"
   on public.user_preferences
   for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
-
-drop policy if exists "level_progress_owner_access" on public.level_progress;
-create policy "level_progress_owner_access"
-  on public.level_progress
-  for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-drop policy if exists "level_progress_teacher_read" on public.level_progress;
-create policy "level_progress_teacher_read"
-  on public.level_progress
-  for select
-  using (public.is_teacher());
-
-drop policy if exists "level_progress_teacher_write" on public.level_progress;
-create policy "level_progress_teacher_write"
-  on public.level_progress
-  for all
-  using (public.is_teacher())
-  with check (public.is_teacher());
-
-drop policy if exists "app_user_roles_self_access" on public.app_user_roles;
-create policy "app_user_roles_self_access"
-  on public.app_user_roles
-  for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-drop policy if exists "app_user_roles_teacher_read_all" on public.app_user_roles;
-create policy "app_user_roles_teacher_read_all"
-  on public.app_user_roles
-  for select
-  using (auth.role() = 'authenticated');
-
-drop policy if exists "teacher_profiles_self_access" on public.teacher_profiles;
-create policy "teacher_profiles_self_access"
-  on public.teacher_profiles
-  for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
-
-drop policy if exists "classes_teacher_access" on public.classes;
-create policy "classes_teacher_access"
-  on public.classes
-  for all
-  using (public.is_teacher())
-  with check (public.is_teacher());
 
 drop policy if exists "class_students_owner_or_member_read" on public.class_students;
 create policy "class_students_owner_or_member_read"
@@ -644,56 +695,6 @@ create policy "activity_items_teacher_write"
   using (public.is_teacher())
   with check (public.is_teacher());
 
-drop policy if exists "activity_attempts_student_or_teacher_read" on public.activity_attempts;
-create policy "activity_attempts_student_or_teacher_read"
-  on public.activity_attempts
-  for select
-  using (
-    auth.uid() = student_id
-    or public.is_teacher()
-  );
-
-drop policy if exists "activity_attempts_student_insert" on public.activity_attempts;
-create policy "activity_attempts_student_insert"
-  on public.activity_attempts
-  for insert
-  with check (auth.uid() = student_id);
-
-drop policy if exists "activity_attempts_student_update" on public.activity_attempts;
-create policy "activity_attempts_student_update"
-  on public.activity_attempts
-  for update
-  using (auth.uid() = student_id)
-  with check (auth.uid() = student_id);
-
-drop policy if exists "activity_attempts_teacher_update" on public.activity_attempts;
-create policy "activity_attempts_teacher_update"
-  on public.activity_attempts
-  for update
-  using (public.is_teacher())
-  with check (public.is_teacher());
-
-drop policy if exists "activity_attempt_answers_owner_or_teacher" on public.activity_attempt_answers;
-create policy "activity_attempt_answers_owner_or_teacher"
-  on public.activity_attempt_answers
-  for all
-  using (
-    exists (
-      select 1
-      from public.activity_attempts aa
-      where aa.id = attempt_id
-        and (aa.student_id = auth.uid() or public.is_teacher())
-    )
-  )
-  with check (
-    exists (
-      select 1
-      from public.activity_attempts aa
-      where aa.id = attempt_id
-        and (aa.student_id = auth.uid() or public.is_teacher())
-    )
-  );
-
 drop policy if exists "badges_read_authenticated" on public.badges;
 create policy "badges_read_authenticated"
   on public.badges
@@ -703,30 +704,6 @@ create policy "badges_read_authenticated"
 drop policy if exists "badges_teacher_write" on public.badges;
 create policy "badges_teacher_write"
   on public.badges
-  for all
-  using (public.is_teacher())
-  with check (public.is_teacher());
-
-drop policy if exists "user_rewards_owner_or_teacher" on public.user_rewards;
-create policy "user_rewards_owner_or_teacher"
-  on public.user_rewards
-  for select
-  using (auth.uid() = user_id or public.is_teacher());
-
-drop policy if exists "user_rewards_student_insert_own" on public.user_rewards;
-create policy "user_rewards_student_insert_own"
-  on public.user_rewards
-  for insert
-  with check (
-    auth.uid() = user_id
-    and reward_type in ('points', 'star')
-    and coalesce(points, 0) between 0 and 1000
-    and coalesce(stars, 0) between 0 and 5
-  );
-
-drop policy if exists "user_rewards_teacher_write" on public.user_rewards;
-create policy "user_rewards_teacher_write"
-  on public.user_rewards
   for all
   using (public.is_teacher())
   with check (public.is_teacher());
@@ -744,12 +721,6 @@ create policy "reflection_prompts_teacher_write"
   using (public.is_teacher())
   with check (public.is_teacher());
 
-drop policy if exists "reflection_responses_student_or_teacher_read" on public.reflection_responses;
-create policy "reflection_responses_student_or_teacher_read"
-  on public.reflection_responses
-  for select
-  using (auth.uid() = student_id or public.is_teacher());
-
 drop policy if exists "reflection_responses_student_write" on public.reflection_responses;
 create policy "reflection_responses_student_write"
   on public.reflection_responses
@@ -763,19 +734,97 @@ create policy "reflection_responses_student_update"
   using (auth.uid() = student_id and reviewed_by is null)
   with check (auth.uid() = student_id);
 
-drop policy if exists "reflection_responses_teacher_update" on public.reflection_responses;
-create policy "reflection_responses_teacher_update"
-  on public.reflection_responses
-  for update
-  using (public.is_teacher())
-  with check (public.is_teacher());
-
 drop policy if exists "teacher_notifications_teacher_access" on public.teacher_notifications;
 create policy "teacher_notifications_teacher_access"
   on public.teacher_notifications
   for all
   using (auth.uid() = teacher_id)
   with check (auth.uid() = teacher_id);
+
+-- ---- Secure policies (teacher access scoped via teaches_student) ----
+drop policy if exists "player_profiles_teacher_read" on public.player_profiles;
+create policy "player_profiles_teacher_read"
+  on public.player_profiles
+  for select
+  using (public.teaches_student(user_id));
+
+drop policy if exists "level_progress_read" on public.level_progress;
+create policy "level_progress_read"
+  on public.level_progress
+  for select
+  using (auth.uid() = user_id or public.teaches_student(user_id));
+
+drop policy if exists "app_user_roles_read" on public.app_user_roles;
+create policy "app_user_roles_read"
+  on public.app_user_roles
+  for select
+  using (auth.uid() = user_id or public.is_teacher());
+
+drop policy if exists "teacher_profiles_read" on public.teacher_profiles;
+create policy "teacher_profiles_read"
+  on public.teacher_profiles
+  for select
+  using (auth.uid() = user_id or public.is_teacher());
+
+drop policy if exists "teacher_profiles_update_own" on public.teacher_profiles;
+create policy "teacher_profiles_update_own"
+  on public.teacher_profiles
+  for update
+  using (auth.uid() = user_id and public.is_teacher())
+  with check (auth.uid() = user_id and public.is_teacher());
+
+drop policy if exists "classes_owner_access" on public.classes;
+create policy "classes_owner_access"
+  on public.classes
+  for all
+  using (teacher_id = auth.uid() and public.is_teacher())
+  with check (teacher_id = auth.uid() and public.is_teacher());
+
+drop policy if exists "activity_attempts_read" on public.activity_attempts;
+create policy "activity_attempts_read"
+  on public.activity_attempts
+  for select
+  using (auth.uid() = student_id or public.teaches_student(student_id));
+
+drop policy if exists "activity_attempt_answers_read" on public.activity_attempt_answers;
+create policy "activity_attempt_answers_read"
+  on public.activity_attempt_answers
+  for select
+  using (
+    exists (
+      select 1
+      from public.activity_attempts aa
+      where aa.id = attempt_id
+        and (aa.student_id = auth.uid() or public.teaches_student(aa.student_id))
+    )
+  );
+
+drop policy if exists "user_rewards_read" on public.user_rewards;
+create policy "user_rewards_read"
+  on public.user_rewards
+  for select
+  using (auth.uid() = user_id or public.teaches_student(user_id));
+
+drop policy if exists "reflection_responses_student_or_teacher_read" on public.reflection_responses;
+create policy "reflection_responses_student_or_teacher_read"
+  on public.reflection_responses
+  for select
+  using (auth.uid() = student_id or public.teaches_student(student_id));
+
+drop policy if exists "reflection_responses_teacher_update" on public.reflection_responses;
+create policy "reflection_responses_teacher_update"
+  on public.reflection_responses
+  for update
+  using (public.teaches_student(student_id))
+  with check (public.teaches_student(student_id));
+
+-- Answer keys / explanations are not readable by the browser (column privileges).
+revoke select on public.activity_items from anon, authenticated;
+grant select (
+  id, activity_id, prompt, item_type, options_json, max_points,
+  scenario_tag, is_required, sort_order, created_at, updated_at
+) on public.activity_items to authenticated;
+
 
 create or replace view public.teacher_class_progress_summary as
 select
@@ -805,6 +854,10 @@ select
   rr.created_at
 from public.reflection_responses rr
 join public.reflection_prompts rp on rp.id = rr.prompt_id;
+
+-- Views must respect the caller's RLS.
+alter view public.teacher_class_progress_summary set (security_invoker = true);
+alter view public.teacher_reflection_queue set (security_invoker = true);
 
 insert into public.levels (level_number, title, geometry_focus, shape_icon, is_active)
 select
@@ -847,15 +900,21 @@ set
   points_bonus = excluded.points_bonus;
 
 -- Seed reflection prompts for different activity types
+-- (no unique constraint on prompt, so guard with NOT EXISTS to keep re-runs idempotent)
 insert into public.reflection_prompts (prompt, sort_order, is_active)
-values
-  ('What was the most challenging part of this activity? Why?', 1, true),
-  ('How did you feel about your performance on this activity?', 2, true),
-  ('What did you learn from completing this activity?', 3, true),
-  ('If you could do this activity again, what would you do differently?', 4, true),
-  ('Which concept do you feel most confident about now?', 5, true),
-  ('What support or resources would help you improve?', 6, true)
-on conflict do nothing;
+select seed.prompt, seed.sort_order, true
+from (values
+  ('What was the most challenging part of this activity? Why?', 1),
+  ('How did you feel about your performance on this activity?', 2),
+  ('What did you learn from completing this activity?', 3),
+  ('If you could do this activity again, what would you do differently?', 4),
+  ('Which concept do you feel most confident about now?', 5),
+  ('What support or resources would help you improve?', 6)
+) as seed(prompt, sort_order)
+where not exists (
+  select 1 from public.reflection_prompts rp
+  where rp.prompt = seed.prompt and rp.activity_id is null and rp.level_id is null
+);
 
 -- Storage bucket for activity HTML uploads
 insert into storage.buckets (id, name, public, file_size_limit)
@@ -906,12 +965,6 @@ create policy "activity_screenshots_student_select_own"
     and name like auth.uid() || '/%'
   );
 
-drop policy if exists "activity_screenshots_teacher_select" on storage.objects;
-create policy "activity_screenshots_teacher_select"
-  on storage.objects
-  for select
-  using (bucket_id = 'activity-screenshots' and public.is_teacher());
-
 drop policy if exists "activity_screenshots_student_insert_own" on storage.objects;
 create policy "activity_screenshots_student_insert_own"
   on storage.objects
@@ -950,6 +1003,36 @@ create policy "activity_screenshots_student_delete_own"
     and owner = auth.uid()
     and name like auth.uid() || '/%'
   );
+
+drop policy if exists "activity_screenshots_teacher_select" on storage.objects;
+create policy "activity_screenshots_teacher_select"
+  on storage.objects
+  for select
+  using (bucket_id = 'activity-screenshots' and public.teaches_student_path(name));
+
+-- Private bucket for student file submissions ("file" output type).
+-- Objects live at "<student uuid>/<activity uuid>/<file>"; uploads happen server-side.
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('activity-submissions', 'activity-submissions', false, 26214400)
+on conflict (id) do update
+set public = excluded.public,
+    file_size_limit = excluded.file_size_limit;
+
+drop policy if exists "activity_submissions_student_select_own" on storage.objects;
+create policy "activity_submissions_student_select_own"
+  on storage.objects
+  for select
+  using (
+    bucket_id = 'activity-submissions'
+    and auth.uid() is not null
+    and split_part(name, '/', 1) = auth.uid()::text
+  );
+
+drop policy if exists "activity_submissions_teacher_select" on storage.objects;
+create policy "activity_submissions_teacher_select"
+  on storage.objects
+  for select
+  using (bucket_id = 'activity-submissions' and public.teaches_student_path(name));
 
 -- Storage bucket for lesson resource uploads (PPT, PDFs, etc.)
 insert into storage.buckets (id, name, public, file_size_limit)

@@ -17,7 +17,10 @@ function isStudentPortalPath(pathname: string, stage: string | null): boolean {
 export function StudentPortalMusic() {
   const pathname = usePathname();
   const hasBoundInteractionRef = useRef(false);
-  const [stage, setStage] = useState<string | null>(null);
+  // Read the initial stage from the DOM once (set by the home page) instead of setting state in an effect.
+  const [stage, setStage] = useState<string | null>(() =>
+    typeof document === "undefined" ? null : document.documentElement.dataset.solveadStage ?? null,
+  );
 
   useEffect(() => {
     const handleStageChange = (event: Event) => {
@@ -26,11 +29,6 @@ export function StudentPortalMusic() {
         setStage(customEvent.detail);
       }
     };
-
-    const stageFromDom = document.documentElement.dataset.solveadStage;
-    if (stageFromDom) {
-      setStage(stageFromDom);
-    }
 
     window.addEventListener("solvead:stage-change", handleStageChange as EventListener);
 

@@ -412,10 +412,10 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
            <div className="teacher-panel-soft p-3">
              <p className="teacher-label mb-2">Preview</p>
              <HtmlActivityFrame
+               key={htmlUrl}
                activityId={activity.id}
                title="Activity HTML Preview"
                className="h-96 w-full rounded-lg border border-slate-200 bg-white"
-               sandbox="allow-scripts allow-same-origin"
              />
            </div>
          ) : (

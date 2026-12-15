@@ -1,55 +1,28 @@
-import { NextRequest, NextResponse } from "next/server"
-import { getSupabaseServerClient } from "@/lib/supabase/server"
+import { NextRequest, NextResponse } from "next/server";
+import { jsonError, requireTeacher } from "@/lib/server/auth";
 
 type TeacherClassRow = {
-  id: string
-  teacher_id: string
-  class_name: string
-  section: string | null
-  grade_level: string | null
-  archived: boolean
-  created_at: string
-  updated_at: string
-}
+  id: string;
+  teacher_id: string;
+  class_name: string;
+  section: string | null;
+  grade_level: string | null;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+};
 
 type ClassSummaryRow = {
-  class_id: string
-  student_count: number
-  average_best_score: number
-  last_progress_at: string | null
-}
-
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient()
-
-  if (!supabase) {
-    return { supabase: null, userId: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) }
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) }
-  }
-
-  const { data: roleRecord } = await supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle()
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) }
-  }
-
-  return { supabase, userId: user.id, error: null }
-}
+  class_id: string;
+  student_count: number;
+  average_best_score: number;
+  last_progress_at: string | null;
+};
 
 export async function GET() {
-  const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
-
-  const { supabase } = auth
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { supabase, user } = auth;
 
   const [
     { data: classes, error: classError },
@@ -59,68 +32,61 @@ export async function GET() {
     supabase
       .from("classes")
       .select("id, teacher_id, class_name, section, grade_level, archived, created_at, updated_at")
+      .eq("teacher_id", user.id)
       .order("created_at", { ascending: false }),
     supabase
       .from("teacher_class_progress_summary")
-      .select("class_id, student_count, average_best_score, last_progress_at"),
+      .select("class_id, student_count, average_best_score, last_progress_at")
+      .eq("teacher_id", user.id),
     supabase.rpc("teacher_visible_students"),
-  ])
+  ]);
 
-  if (classError) {
-    return NextResponse.json({ error: classError.message }, { status: 500 })
-  }
+  if (classError) return jsonError(classError.message, 500);
+  if (summaryError) return jsonError(summaryError.message, 500);
 
-  if (summaryError) {
-    return NextResponse.json({ error: summaryError.message }, { status: 500 })
-  }
+  const summaryMap = new Map(((summaries ?? []) as ClassSummaryRow[]).map((row) => [row.class_id, row]));
+  const totalVisibleStudents = studentDirectoryError ? null : (studentDirectory ?? []).filter(Boolean).length;
 
-  const summaryMap = new Map((summaries ?? []).map((row: ClassSummaryRow) => [row.class_id, row]))
-  const totalVisibleStudents = studentDirectoryError ? null : (studentDirectory ?? []).filter(Boolean).length
-
-  const payload = (classes ?? []).map((row: TeacherClassRow) => ({
+  const payload = ((classes ?? []) as TeacherClassRow[]).map((row) => ({
     ...row,
     student_count: summaryMap.get(row.id)?.student_count ?? 0,
     average_best_score: summaryMap.get(row.id)?.average_best_score ?? 0,
     last_progress_at: summaryMap.get(row.id)?.last_progress_at ?? null,
-  }))
+  }));
 
   return NextResponse.json({
     classes: payload,
     total_visible_students: totalVisibleStudents,
     total_visible_students_error: studentDirectoryError?.message ?? null,
-  })
+  });
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { supabase, user } = auth;
 
-  const { supabase, userId } = auth
-  const body = await request.json()
-  const className = typeof body.class_name === "string" ? body.class_name.trim() : ""
-  const section = typeof body.section === "string" ? body.section.trim() : ""
-  const gradeLevel = typeof body.grade_level === "string" ? body.grade_level.trim() : ""
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const className = typeof body.class_name === "string" ? body.class_name.trim().slice(0, 120) : "";
+  const section = typeof body.section === "string" ? body.section.trim().slice(0, 120) : "";
+  const gradeLevel = typeof body.grade_level === "string" ? body.grade_level.trim().slice(0, 60) : "";
 
-  if (!className) {
-    return NextResponse.json({ error: "Class name is required" }, { status: 400 })
-  }
+  if (!className) return jsonError("Class name is required", 400);
 
   const { data, error } = await supabase
     .from("classes")
     .insert({
-      teacher_id: userId,
+      teacher_id: user.id,
       class_name: className,
       section: section || null,
       grade_level: gradeLevel || null,
     })
     .select("id, teacher_id, class_name, section, grade_level, archived, created_at, updated_at")
-    .single()
+    .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 })
+    return jsonError(error.code === "23505" ? "You already have a class with that name and section" : error.message, 400);
   }
 
-  return NextResponse.json({ class: data }, { status: 201 })
+  return NextResponse.json({ class: data }, { status: 201 });
 }

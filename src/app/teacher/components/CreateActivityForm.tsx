@@ -36,7 +36,7 @@ export function CreateActivityForm({ levelId, levelNumber, onClose, onSaved }: P
       body: JSON.stringify({
         fileName: htmlFile.name,
         fileSize: htmlFile.size,
-        fileType: htmlFile.type,
+        fileType: htmlFile.type || "application/octet-stream",
       }),
     });
 
@@ -57,8 +57,9 @@ export function CreateActivityForm({ levelId, levelNumber, onClose, onSaved }: P
 
     await new Promise<void>((resolve, reject) => {
       xhr.open("PUT", presignedUrl);
-      xhr.setRequestHeader("Content-Type", htmlFile.type);
-      xhr.onload = () => (xhr.status === 200 ? resolve() : reject(new Error(`Upload failed (HTTP ${xhr.status})`)));
+      xhr.setRequestHeader("Content-Type", htmlFile.type || "application/octet-stream");
+      xhr.onload = () =>
+        xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Upload failed (HTTP ${xhr.status})`));
       xhr.onerror = () => reject(new Error("Upload failed due to network error"));
       xhr.send(htmlFile);
     });

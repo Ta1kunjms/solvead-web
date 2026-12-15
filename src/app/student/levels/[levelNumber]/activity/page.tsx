@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { HtmlActivityFrame } from "@/app/components/HtmlActivityFrame";
 import { getCopy } from "@/lib/i18n";
+import { isLevelAccessible } from "@/lib/progression-rules";
 import { getBaseFontSizeClass, getBrightnessMultiplier } from "@/lib/preferences";
 import { getUserPreferencesForServer } from "@/lib/preferences-server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
@@ -14,6 +15,7 @@ type ActivityRecord = {
   instructions: string | null;
   html_url: string | null;
   activity_type: string;
+  output_type: string | null;
   is_required: boolean;
 };
 
@@ -52,6 +54,18 @@ export default async function StudentActivityPage({ params }: { params: Promise<
     redirect("/");
   }
 
+  // Enforce the level lock on every level sub-page, not only the level hub.
+  const { data: progressRow } = await supabase
+    .from("level_progress")
+    .select("unlocked")
+    .eq("user_id", user.id)
+    .eq("level_number", levelNumber)
+    .maybeSingle();
+
+  if (!isLevelAccessible(levelNumber, progressRow)) {
+    redirect("/");
+  }
+
   const preferences = await getUserPreferencesForServer(supabase, user.id);
   const copy = getCopy(preferences.language);
   const baseFontSizeClass = getBaseFontSizeClass(preferences.font_size);
@@ -59,7 +73,7 @@ export default async function StudentActivityPage({ params }: { params: Promise<
 
   const { data: activities } = await supabase
     .from("activities")
-    .select("id, title, instructions, html_url, activity_type, is_required, levels!inner(level_number)")
+    .select("id, title, instructions, html_url, activity_type, output_type, is_required, levels!inner(level_number)")
     .eq("levels.level_number", levelNumber)
     .eq("is_published", true)
     .order("sort_order", { ascending: true });
@@ -145,7 +159,6 @@ export default async function StudentActivityPage({ params }: { params: Promise<
                            activityId={activity.id}
                            title={`Activity HTML ${activity.title}`}
                            className="mt-3 h-[420px] w-full rounded-lg border border-teal-300/30 bg-white"
-                           sandbox="allow-scripts allow-same-origin"
                          />
                        </div>
                      )}
@@ -153,6 +166,7 @@ export default async function StudentActivityPage({ params }: { params: Promise<
                       <ActivityPlayerWrapper
                         levelNumber={levelNumber}
                         activityId={activity.id}
+                        outputType={activity.output_type ?? "none"}
                         items={items}
                       />
                     )}

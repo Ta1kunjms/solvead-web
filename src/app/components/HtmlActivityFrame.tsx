@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 export type ActivityGameResult = {
   activityId: string;
@@ -174,24 +174,21 @@ const parseSolveadResult = (raw: unknown): ActivityGameResult | null => {
   };
 };
 
-type H5PExternalDispatcher = {
-  on: (event: string, handler: (event: unknown) => void) => void;
-  off?: (event: string, handler: (event: unknown) => void) => void;
-};
-
-type H5PFrameWindow = Window & {
-  H5P?: {
-    externalDispatcher?: H5PExternalDispatcher;
-    instances?: Array<{ getXAPIData?: () => unknown }>;
-  };
-};
+/**
+ * Activity content runs in an opaque-origin sandbox (no allow-same-origin), so it
+ * cannot touch the app's cookies, storage or DOM. The server injects a bridge
+ * script (src/lib/activity-bridge.ts) that forwards H5P xAPI events here with
+ * postMessage as { type: "solvead:xapi", statement }. Custom games can post
+ * { type: "solvead:activity-result", ... } directly.
+ */
+export const ACTIVITY_SANDBOX = "allow-scripts allow-popups allow-pointer-lock allow-modals";
 
 export const HtmlActivityFrame = forwardRef<HtmlActivityFrameHandle, Props>(function HtmlActivityFrame({
   htmlUrl,
   activityId,
   title,
   className,
-  sandbox = "allow-scripts allow-same-origin",
+  sandbox = ACTIVITY_SANDBOX,
   expectedActivityId,
   sessionId,
   resultRequestToken,
@@ -215,109 +212,41 @@ export const HtmlActivityFrame = forwardRef<HtmlActivityFrameHandle, Props>(func
     resolvedActivityIdRef.current = resolvedActivityId;
   }, [resolvedActivityId]);
 
-  const getIframeSrc = () => {
-    if (activityId) {
-      return `/api/activities/${activityId}/html?v=${Date.now()}`;
-    }
-    if (!htmlUrl) return "";
-    const separator = htmlUrl.includes("?") ? "&" : "?";
-    return `${htmlUrl}${separator}v=${Date.now()}`;
-  };
-
-  const [cacheBustedUrl] = useState(() => getIframeSrc());
+  // The entry route redirects to a versioned URL, so no cache-busting is needed.
+  const [frameSrc] = useState(() => (activityId ? `/api/activities/${activityId}/html` : htmlUrl ?? ""));
 
   useEffect(() => {
-    if (!onGameResult) return;
-
-    const handleXapiEvent = (event: unknown) => {
-      // H5P xAPI events arrive as { data: { statement: {...} } } or raw statement
-      const candidate =
-        event && typeof event === "object" && "data" in (event as Record<string, unknown>)
-          ? (event as { data?: { statement?: unknown } }).data?.statement ?? event
-          : event;
-
-      const xapi = parseXapiStatement(candidate);
-      if (!xapi) return;
-
-      const currentResolved = resolvedActivityIdRef.current;
-      // For xAPI/H5P events, the statement's object.id is the H5P content ID,
-      // not the database activity UUID. Trust the parent context, not the
-      // statement's activity id.
-      onGameResultRef.current?.({
-        activityId: currentResolved ?? xapi.activityId ?? "",
-        score: xapi.score,
-        maxScore: xapi.maxScore,
-        points: xapi.score,
-        stars: xapi.passed ? 3 : 1,
-        passed: xapi.passed,
-        sessionId: sessionIdRef.current,
-      });
-    };
-
-    let pollInterval: ReturnType<typeof setInterval> | null = null;
-    let attachedDispatcher: H5PExternalDispatcher | null = null;
-
-    const tryAttachH5P = (): boolean => {
-      const frameWindow = iframeRef.current?.contentWindow as H5PFrameWindow | null;
-      if (!frameWindow) return false;
-
-      try {
-        const dispatcher = frameWindow.H5P?.externalDispatcher;
-        if (!dispatcher || dispatcher === attachedDispatcher) return Boolean(attachedDispatcher);
-
-        dispatcher.on("xAPI", handleXapiEvent);
-        attachedDispatcher = dispatcher;
-        return true;
-      } catch {
-        // Cross-origin access blocked (shouldn't happen with allow-same-origin
-        // for same-origin content, but bail out gracefully if it does).
-        return false;
-      }
-    };
-
-    pollInterval = setInterval(() => {
-      if (tryAttachH5P() && attachedDispatcher && pollInterval) {
-        // Keep polling lightly in case H5P re-initializes (e.g. content reset),
-        // but slow down dramatically once attached.
-        clearInterval(pollInterval);
-        pollInterval = setInterval(tryAttachH5P, 2000);
-      }
-    }, 250);
-
     const onMessage = (event: MessageEvent) => {
       const frameWindow = iframeRef.current?.contentWindow;
+      // Only trust messages from our own iframe.
       if (!frameWindow || event.source !== frameWindow) return;
 
       const data = event.data as unknown;
+      if (!data || typeof data !== "object") return;
+      const record = data as Record<string, unknown>;
 
       // H5P handshake: H5P asks the parent to confirm it's ready so that
-      // xAPI events and resize messages can flow. Without this handshake,
-      // H5P may suppress event delivery to the parent.
-      if (data && typeof data === "object" && (data as Record<string, unknown>).context === "h5p") {
+      // xAPI events and resize messages can flow.
+      if (record.context === "h5p") {
         frameWindow.postMessage({ context: "h5p", action: "ready" }, "*");
         return;
       }
 
       const solveadResult = parseSolveadResult(data);
       if (solveadResult) {
-        if (!solveadResult.activityId && resolvedActivityIdRef.current) {
-          solveadResult.activityId = resolvedActivityIdRef.current;
-        }
-        if (
-          resolvedActivityIdRef.current &&
-          solveadResult.activityId !== resolvedActivityIdRef.current
-        ) {
+        if (resolvedActivityIdRef.current && solveadResult.activityId !== resolvedActivityIdRef.current) {
           return;
         }
-        onGameResultRef.current?.(solveadResult);
+        onGameResultRef.current?.({ ...solveadResult, sessionId: sessionIdRef.current });
         return;
       }
 
-      const xapi = parseXapiStatement(data);
+      // Bridge-forwarded H5P statements, or raw xAPI posted by the content.
+      const candidate = record.type === "solvead:xapi" ? record.statement : data;
+      const xapi = parseXapiStatement(candidate);
       if (xapi) {
-        // For xAPI/H5P events, the statement's object.id is the H5P content ID,
-        // not the database activity UUID. Trust the parent context, not the
-        // statement's activity id.
+        // The statement's object id is the H5P content id, not our activity id:
+        // trust the parent context instead.
         onGameResultRef.current?.({
           activityId: resolvedActivityIdRef.current ?? xapi.activityId ?? "",
           score: xapi.score,
@@ -327,108 +256,56 @@ export const HtmlActivityFrame = forwardRef<HtmlActivityFrameHandle, Props>(func
           passed: xapi.passed,
           sessionId: sessionIdRef.current,
         });
-        return;
       }
     };
 
     window.addEventListener("message", onMessage);
-    return () => {
-      window.removeEventListener("message", onMessage);
-      if (pollInterval) clearInterval(pollInterval);
-      if (attachedDispatcher?.off) {
-        try {
-          attachedDispatcher.off("xAPI", handleXapiEvent);
-        } catch {
-          // ignore
-        }
-      }
-    };
-  }, [onGameResult]);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const postToFrame = useCallback((message: Record<string, unknown>) => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(message, "*");
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
-    const frameWindow = iframeRef.current?.contentWindow;
-    if (!frameWindow || !resolvedActivityId) return;
-    frameWindow.postMessage(
-      {
-        type: "solvead:session",
-        activityId: resolvedActivityId,
-        sessionId,
-      },
-      "*",
-    );
-  }, [resolvedActivityId, sessionId]);
+    if (!resolvedActivityId) return;
+    postToFrame({ type: "solvead:session", activityId: resolvedActivityId, sessionId });
+  }, [postToFrame, resolvedActivityId, sessionId]);
 
   const handleFrameLoad = () => {
-    const frameWindow = iframeRef.current?.contentWindow;
-    if (!frameWindow || !resolvedActivityId) return;
-    frameWindow.postMessage(
-      {
-        type: "solvead:session",
-        activityId: resolvedActivityId,
-        sessionId,
-      },
-      "*",
-    );
-    frameWindow.postMessage({ type: "solvead:request-result" }, "*");
+    if (resolvedActivityId) {
+      postToFrame({ type: "solvead:session", activityId: resolvedActivityId, sessionId });
+    }
+    postToFrame({ type: "solvead:request-result" });
   };
 
   useEffect(() => {
     if (!resultRequestToken) return;
-    const frameWindow = iframeRef.current?.contentWindow;
-    if (!frameWindow) return;
-    frameWindow.postMessage({ type: "solvead:request-result" }, "*");
-  }, [resultRequestToken]);
+    postToFrame({ type: "solvead:request-result" });
+  }, [postToFrame, resultRequestToken]);
 
   useImperativeHandle(
     ref,
     () => ({
-      requestLatestResult: () => {
-        const frameWindow = iframeRef.current?.contentWindow as H5PFrameWindow | null;
-        if (!frameWindow) return;
-
-        // Try the solvead:request-result postMessage protocol first.
-        try {
-          frameWindow.postMessage({ type: "solvead:request-result" }, "*");
-        } catch {
-          // ignore
-        }
-
-        // As a fallback, query every H5P instance for its current xAPI state.
-        // This catches results that fired before the dispatcher was attached
-        // and any state H5P keeps internally after the game finishes.
-        try {
-          const instances = frameWindow.H5P?.instances ?? [];
-          for (const instance of instances) {
-            const data = instance?.getXAPIData?.();
-            if (!data) continue;
-            const xapi = parseXapiStatement(data);
-            if (!xapi) continue;
-            const currentResolved = resolvedActivityIdRef.current;
-            onGameResultRef.current?.({
-              activityId: currentResolved ?? xapi.activityId ?? "",
-              score: xapi.score,
-              maxScore: xapi.maxScore,
-              points: xapi.score,
-              stars: xapi.passed ? 3 : 1,
-              passed: xapi.passed,
-              sessionId: sessionIdRef.current,
-            });
-          }
-        } catch {
-          // Cross-origin or H5P not yet initialized - silently ignore.
-        }
-      },
+      // The bridge answers by reporting each H5P instance's current xAPI state.
+      requestLatestResult: () => postToFrame({ type: "solvead:request-result" }),
     }),
-    [],
+    [postToFrame],
   );
 
   return (
     <iframe
       ref={iframeRef}
       title={title}
-      src={cacheBustedUrl}
+      src={frameSrc}
       className={className}
       sandbox={sandbox}
+      allow="fullscreen; autoplay"
+      referrerPolicy="no-referrer"
       onLoad={handleFrameLoad}
     />
   );

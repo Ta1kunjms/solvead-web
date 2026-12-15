@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getSupabaseServerClient } from "@/lib/supabase/server"
+import { isUuid, requireTeacher } from "@/lib/server/auth"
+import { sanitizeResourceUrl } from "@/lib/activity-config"
 
 type Params = {
   lessonId: string
@@ -14,34 +16,12 @@ type LessonPayload = {
   sort_order?: number
 }
 
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient()
-
-  if (!supabase) {
-    return { supabase: null, userId: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) }
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) }
-  }
-
-  const { data: roleRecord } = await supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle()
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) }
-  }
-
-  return { supabase, userId: user.id, error: null }
-}
 
 async function verifyLessonAccess(
   supabase: NonNullable<Awaited<ReturnType<typeof getSupabaseServerClient>>>,
   lessonId: string,
 ) {
+  if (!isUuid(lessonId)) return false
   const { data: lesson } = await supabase.from("lessons").select("id").eq("id", lessonId).maybeSingle()
 
   return Boolean(lesson)
@@ -49,9 +29,7 @@ async function verifyLessonAccess(
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  if (!auth.ok) return auth.response
 
   const { supabase } = auth
 
@@ -84,9 +62,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<P
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  if (!auth.ok) return auth.response
 
   const { supabase } = auth
 
@@ -106,7 +82,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (typeof body.title === "string") updates.title = body.title.trim()
   if (typeof body.summary !== "undefined") updates.summary = typeof body.summary === "string" ? body.summary.trim() || null : null
   if (typeof body.content_markdown !== "undefined") updates.content_markdown = typeof body.content_markdown === "string" ? body.content_markdown : null
-  if (typeof body.ppt_url !== "undefined") updates.ppt_url = typeof body.ppt_url === "string" ? body.ppt_url.trim() || null : null
+  if (typeof body.ppt_url !== "undefined") {
+    const url = sanitizeResourceUrl(body.ppt_url)
+    if (body.ppt_url && !url) {
+      return NextResponse.json({ error: "Resource link must be an http(s) URL" }, { status: 400 })
+    }
+    updates.ppt_url = url
+  }
   if (typeof body.is_published === "boolean") updates.is_published = body.is_published
   if (typeof body.sort_order === "number") updates.sort_order = body.sort_order
 
@@ -134,9 +116,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
 export async function DELETE(_request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  if (!auth.ok) return auth.response
 
   const { supabase } = auth
 

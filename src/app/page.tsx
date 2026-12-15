@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
 import { getCopy } from "@/lib/i18n";
+import { isLevelAccessible } from "@/lib/progression-rules";
 import { useResponsiveScale } from "@/lib/useResponsiveScale";
 import ProfileButton from "./components/ProfileButton";
 import {
@@ -16,6 +17,7 @@ import {
   type UserPreferences,
 } from "@/lib/preferences";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { clearClientCaches } from "@/lib/clear-client-caches";
 
 type Stage = "auth" | "role" | "gender" | "profile" | "confirm" | "home";
 type AuthMode = "login" | "register";
@@ -95,8 +97,6 @@ const PROFILE_ICONS = [
   { id: 15, src: "/assets/profiles/female-15.png", gender: "female" },
 ] as const;
 
-const DEFAULT_PROFILE_ICON = PROFILE_ICONS[0].src;
-
 const RESEARCHER_PROFILES: ResearcherProfile[] = [
   {
     id: "researcher-1",
@@ -167,15 +167,48 @@ function normalizeRole(value: unknown): AccountRole | null {
   return null;
 }
 
-function extractRoleFromUser(activeUser: User): AccountRole | null {
-  return normalizeRole(
-    activeUser.user_metadata?.role ??
-      activeUser.user_metadata?.account_role ??
-      activeUser.user_metadata?.user_role ??
-      activeUser.app_metadata?.role ??
-      activeUser.app_metadata?.account_role ??
-      activeUser.app_metadata?.user_role,
-  );
+const PREFERRED_ROLE_KEY = "solvead:preferred-role";
+
+function rememberPreferredRole(role: AccountRole) {
+  try {
+    window.sessionStorage.setItem(PREFERRED_ROLE_KEY, role);
+  } catch {
+    // ignore (private mode)
+  }
+}
+
+function consumePreferredRole(): AccountRole | null {
+  try {
+    const value = window.sessionStorage.getItem(PREFERRED_ROLE_KEY);
+    window.sessionStorage.removeItem(PREFERRED_ROLE_KEY);
+    return normalizeRole(value);
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the server for this account's role. Roles are never chosen by the browser. */
+async function fetchServerRole(): Promise<AccountRole | null> {
+  try {
+    const response = await fetch("/api/auth/bootstrap", { method: "POST" });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { role?: unknown };
+    return normalizeRole(body.role);
+  } catch {
+    return null;
+  }
+}
+
+async function claimTeacherRole(code: string, names?: { firstName: string; lastName: string }) {
+  const response = await fetch("/api/auth/claim-teacher", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, first_name: names?.firstName, last_name: names?.lastName }),
+  });
+  const body = (await response.json().catch(() => ({}))) as { role?: string; error?: string };
+  if (!response.ok || body.role !== "teacher") {
+    throw new Error(body.error ?? "Could not verify the teacher code.");
+  }
 }
 
 function extractTeacherProfile(activeUser: User): { firstName: string; lastName: string } | null {
@@ -217,7 +250,7 @@ export default function Home() {
   const [authMode, setAuthMode] = useState<AuthMode>("login");
   const [authRole, setAuthRole] = useState<AccountRole>("student");
   const [pendingRole, setPendingRole] = useState<AccountRole>("student");
-  const [form, setForm] = useState({ firstName: "", lastName: "", lrn: "", password: "" });
+  const [form, setForm] = useState({ firstName: "", lastName: "", lrn: "", password: "", teacherCode: "" });
   const [isLoading, setIsLoading] = useState(false);
   const [status, setStatus] = useState("Sign in with Gmail, LRN, or email + password.");
   const [user, setUser] = useState<User | null>(null);
@@ -269,7 +302,7 @@ export default function Home() {
         // Autoplay can be blocked if the browser has not received user interaction.
       });
     }
-  }, [preferences.sound_enabled, preferences.volume_level]);
+  }, [preferences]);
 
   const playClickSound = useCallback(() => {
     syncBackgroundAudio();
@@ -419,86 +452,10 @@ export default function Home() {
     [supabase],
   );
 
-  const ensureUserBootstrap = useCallback(
-    async (
-      activeUser: User,
-      preferredRole?: AccountRole,
-      teacherProfile?: { firstName: string; lastName: string },
-    ) => {
-      if (!supabase) {
-        return preferredRole ?? extractRoleFromUser(activeUser) ?? "student";
-      }
-
-      const { data: roleRecord } = await supabase
-        .from("app_user_roles")
-        .select("role")
-        .eq("user_id", activeUser.id)
-        .maybeSingle();
-
-      const roleFromRecord = normalizeRole(roleRecord?.role);
-      const roleFromMetadata = extractRoleFromUser(activeUser);
-      let resolvedRole: AccountRole | null = roleFromRecord ?? roleFromMetadata ?? preferredRole ?? null;
-      let hasTeacherProfile = false;
-
-      if (!resolvedRole || roleFromRecord === "student") {
-        const { data: teacherRow } = await supabase
-          .from("teacher_profiles")
-          .select("user_id")
-          .eq("user_id", activeUser.id)
-          .maybeSingle();
-
-        hasTeacherProfile = Boolean(teacherRow);
-
-        if (!resolvedRole && hasTeacherProfile) {
-          resolvedRole = "teacher";
-        }
-
-        if (roleFromRecord === "student" && (roleFromMetadata === "teacher" || hasTeacherProfile)) {
-          resolvedRole = "teacher";
-        }
-      }
-
-      if (!resolvedRole) {
-        return null;
-      }
-
-      if (!roleRecord || roleFromRecord !== resolvedRole) {
-        await supabase.from("app_user_roles").upsert({ user_id: activeUser.id, role: resolvedRole });
-      }
-
-      if (resolvedRole === "teacher") {
-        const fallbackProfile = teacherProfile ?? extractTeacherProfile(activeUser);
-        if (fallbackProfile) {
-          await supabase.from("teacher_profiles").upsert({
-            user_id: activeUser.id,
-            first_name: fallbackProfile.firstName,
-            last_name: fallbackProfile.lastName,
-          });
-        }
-
-        return resolvedRole;
-      }
-
-      const { count } = await supabase
-        .from("level_progress")
-        .select("level_number", { count: "exact", head: true })
-        .eq("user_id", activeUser.id);
-
-      if (!count || count === 0) {
-        const levelRows = Array.from({ length: 15 }, (_, index) => ({
-          user_id: activeUser.id,
-          level_number: index + 1,
-          unlocked: index === 0,
-          approval_status: index === 0 ? "approved" : "pending",
-        }));
-
-        await supabase.from("level_progress").upsert(levelRows, { onConflict: "user_id,level_number" });
-      }
-
-      return resolvedRole;
-    },
-    [supabase],
-  );
+  const ensureUserBootstrap = useCallback(async (): Promise<AccountRole> => {
+    // The server assigns 'student' to new accounts; teachers are promoted with a code.
+    return (await fetchServerRole()) ?? "student";
+  }, []);
 
   const handleSignedInUser = useCallback(async (activeUser: User, preferredRole?: AccountRole) => {
     if (!supabase) {
@@ -513,14 +470,8 @@ export default function Home() {
     }
 
     setUser(activeUser);
-    const role = await ensureUserBootstrap(activeUser, preferredRole);
-
-    if (!role) {
-      setStatus("Choose your role to continue.");
-      setPendingRole("student");
-      setStage("role");
-      return;
-    }
+    const role = await ensureUserBootstrap();
+    const wantedRole = preferredRole ?? consumePreferredRole();
 
     if (role === "teacher") {
       setStatus("Teacher account detected. Opening teacher dashboard...");
@@ -540,6 +491,15 @@ export default function Home() {
     }
 
     let profileRecord = existingProfile as PlayerProfile | null;
+
+    // Signed in from the Teacher tab, but the account is not a teacher yet:
+    // ask for the teacher sign-up code before creating a student profile.
+    if (!profileRecord && wantedRole === "teacher") {
+      setPendingRole("teacher");
+      setStage("role");
+      setStatus("Enter your teacher sign-up code to open the teacher dashboard.");
+      return;
+    }
 
     if (!profileRecord) {
       const fallbackName = String(activeUser.user_metadata?.full_name ?? "Player One").split(" ");
@@ -592,6 +552,7 @@ export default function Home() {
       setStatus(profileGender ? "Select your profile icon to continue." : "Choose male or female to continue.");
     }
   }, [ensureAuthSession, ensureUserBootstrap, fetchPreferences, supabase]);
+
 
   useEffect(() => {
     if (!supabase) {
@@ -688,7 +649,7 @@ export default function Home() {
         .on(
           "postgres_changes",
           {
-            event: "UPDATE",
+            event: "*",
             schema: "public",
             table: "level_progress",
             filter: `user_id=eq.${userId}`,
@@ -811,6 +772,11 @@ export default function Home() {
       return;
     }
 
+    if (authRole === "teacher" && !form.teacherCode.trim()) {
+      setStatus("Registration failed: Enter the teacher sign-up code from your administrator.");
+      return;
+    }
+
     setIsLoading(true);
 
     let data: Awaited<ReturnType<typeof supabase.auth.signUp>>["data"] | null = null;
@@ -826,7 +792,6 @@ export default function Home() {
             first_name: form.firstName,
             last_name: form.lastName,
             lrn: parsedIdentifier.lrn,
-            role: authRole,
           },
         },
       });
@@ -852,17 +817,21 @@ export default function Home() {
           refresh_token: data.session.refresh_token,
         });
 
-        const role = await ensureUserBootstrap(data.user, authRole, {
-          firstName: form.firstName,
-          lastName: form.lastName,
-        });
-
-        if (role === "teacher") {
+        if (authRole === "teacher") {
+          try {
+            await claimTeacherRole(form.teacherCode.trim(), { firstName: form.firstName, lastName: form.lastName });
+          } catch (claimError) {
+            setStatus(`Account created, but teacher access was not granted: ${getErrorMessage(claimError)}`);
+            setIsLoading(false);
+            return;
+          }
           setStatus("Teacher registration complete. Opening teacher dashboard...");
           window.location.assign("/teacher");
           setIsLoading(false);
           return;
         }
+
+        await ensureUserBootstrap();
 
         await supabase.from("player_profiles").upsert({
           user_id: data.user.id,
@@ -874,7 +843,11 @@ export default function Home() {
       }
     }
 
-    setStatus("Registration complete. You can now log in with LRN or Gmail + password.");
+    setStatus(
+      authRole === "teacher" && !data.session
+        ? "Registration complete. Confirm your email, then log in on the Teacher tab and enter your sign-up code."
+        : "Registration complete. You can now log in with LRN or Gmail + password.",
+    );
     setAuthMode("login");
     setForm((previous) => ({ ...previous, password: "" }));
     setIsLoading(false);
@@ -947,6 +920,7 @@ export default function Home() {
     }
 
     setIsLoading(true);
+    rememberPreferredRole(authRole);
 
     let error: Awaited<ReturnType<typeof supabase.auth.signInWithOAuth>>["error"] | null = null;
 
@@ -1054,33 +1028,28 @@ export default function Home() {
 
   const handleRoleConfirm = async () => {
     if (!supabase || !user) {
-      setStatus("Please sign in again to choose a role.");
+      setStatus("Please sign in again to continue.");
       return;
     }
 
     setIsLoading(true);
 
-    const role = await ensureUserBootstrap(
-      user,
-      pendingRole,
-      pendingRole === "teacher" ? extractTeacherProfile(user) ?? undefined : undefined,
-    );
-
-    if (!role) {
-      setStatus("Please choose a role to continue.");
-      setIsLoading(false);
-      return;
-    }
-
-    if (role === "teacher") {
-      setStatus("Teacher role saved. Opening teacher dashboard...");
+    if (pendingRole === "teacher") {
+      try {
+        await claimTeacherRole(form.teacherCode.trim(), extractTeacherProfile(user) ?? undefined);
+      } catch (claimError) {
+        setStatus(getErrorMessage(claimError));
+        setIsLoading(false);
+        return;
+      }
+      setStatus("Teacher access granted. Opening teacher dashboard...");
       setIsLoading(false);
       window.location.assign("/teacher");
       return;
     }
 
-    setStatus("Student role saved. Loading your profile...");
-    await handleSignedInUser(user);
+    setStatus("Continuing as a student. Loading your profile...");
+    await handleSignedInUser(user, "student");
     setIsLoading(false);
   };
 
@@ -1091,6 +1060,7 @@ export default function Home() {
 
     activeSessionUserRef.current = null;
     await supabase.auth.signOut();
+    clearClientCaches();
     setStage("auth");
     setUser(null);
     setProfile(null);
@@ -1240,6 +1210,16 @@ export default function Home() {
               onChange={(event) => setForm((previous) => ({ ...previous, password: event.target.value }))}
               className="w-full rounded-xl border border-[#9a6f38]/45 bg-[#fff8e7] px-3 py-2 text-sm font-semibold text-[#5f4220] outline-none"
             />
+            {authMode === "register" && authRole === "teacher" && (
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="Teacher sign-up code"
+                value={form.teacherCode}
+                onChange={(event) => setForm((previous) => ({ ...previous, teacherCode: event.target.value }))}
+                className="w-full rounded-xl border border-[#9a6f38]/45 bg-[#fff8e7] px-3 py-2 text-sm font-semibold text-[#5f4220] outline-none"
+              />
+            )}
 
             <button
               type="submit"
@@ -1280,9 +1260,9 @@ export default function Home() {
       <div className="solvead-overlay absolute inset-0" />
       <div className="relative mx-auto flex min-h-screen w-full max-w-5xl flex-col items-center justify-center gap-6">
         <div className="panel-card w-full max-w-md p-6 sm:p-7">
-          <h2 className="ribbon-title text-center text-2xl text-[#553819]">Choose Account Role</h2>
+          <h2 className="ribbon-title text-center text-2xl text-[#553819]">Teacher Access</h2>
           <p className="mt-2 text-center text-sm font-semibold text-[#5f4324]">
-            We could not detect your role. Select the portal you want to open.
+            This account is not a teacher yet. Enter the teacher sign-up code from your administrator, or continue as a student.
           </p>
 
           <div className="mt-5 grid grid-cols-2 gap-3">
@@ -1309,6 +1289,17 @@ export default function Home() {
               Teacher
             </button>
           </div>
+
+          {pendingRole === "teacher" && (
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="Teacher sign-up code"
+              value={form.teacherCode}
+              onChange={(event) => setForm((previous) => ({ ...previous, teacherCode: event.target.value }))}
+              className="mt-4 w-full rounded-xl border border-[#9a6f38]/45 bg-[#fff8e7] px-3 py-2 text-sm font-semibold text-[#5f4220] outline-none"
+            />
+          )}
 
           <div className="mt-5 flex justify-center gap-3">
             <button
@@ -1533,11 +1524,17 @@ export default function Home() {
         {LEVEL_POSITIONS.map((position) => {
           const progress = levelProgress.get(position.level);
           const completed = progress?.completed ?? false;
-          const isUnlocked = progress?.unlocked ?? position.level === 1;
-          const isApproved = progress?.approval_status !== "pending" && progress?.approval_status !== "denied";
-          const unlocked = completed || (isUnlocked && isApproved);
-          const pendingApproval = progress?.approval_status === "pending";
+          // A level is playable iff it is unlocked; its own review status never locks it.
+          const unlocked = isLevelAccessible(position.level, progress);
+          const pendingApproval = completed && progress?.approval_status === "pending";
           const denied = progress?.approval_status === "denied";
+          const levelHint = !unlocked
+            ? `Level ${position.level} is locked. Your teacher unlocks it after approving the previous level.`
+            : pendingApproval
+              ? `Level ${position.level} is completed and awaiting teacher approval.`
+              : denied
+                ? `Your teacher asked you to redo Level ${position.level}.`
+                : `Level ${position.level}`;
 
           return (
             <button
@@ -1547,18 +1544,11 @@ export default function Home() {
               className={`group absolute -translate-x-1/2 -translate-y-1/2 transition-transform duration-150 ${
                 unlocked ? (activeLevel === position.level ? "scale-95" : "hover:scale-115 active:scale-95") : "cursor-not-allowed opacity-70"
               }`}
-              disabled={!unlocked}
+              aria-disabled={!unlocked}
+              title={levelHint}
               onClick={() => {
                 if (!unlocked) {
-                  if (pendingApproval) {
-                    setStatus(`Level ${position.level} is awaiting teacher approval.`);
-                    return;
-                  }
-                  if (denied) {
-                    setStatus(`Level ${position.level} access was denied. Contact your teacher.`);
-                    return;
-                  }
-                  setStatus(`Level ${position.level} is locked. Finish the required activities to unlock it.`);
+                  setStatus(levelHint);
                   return;
                 }
 
@@ -1577,6 +1567,15 @@ export default function Home() {
 <span className="pointer-events-none absolute left-1/2 top-[50%] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#3d220f]/82 px-1.5 py-0.5 text-[10px] font-extrabold text-[#fdeecf] opacity-0 transition-opacity group-hover:opacity-100">
                 {position.level}
               </span>
+              {pendingApproval || denied ? (
+                <span
+                  className={`pointer-events-none absolute -bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9px] font-black uppercase text-white shadow ${
+                    denied ? "bg-red-600/90" : "bg-amber-600/90"
+                  }`}
+                >
+                  {denied ? "Redo" : "Awaiting"}
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -2011,7 +2010,7 @@ export default function Home() {
                   <h3 className="ribbon-title text-lg text-[#4f3313]">Objectives</h3>
                 </div>
                 <p className="text-sm font-semibold text-[#5a3d16] leading-relaxed">
-                  The primary objective of SOLVEAD is to holistically develop learners by integrating cognitive and socio-emotional dimensions of learning. It aims to deepen students' conceptual understanding of Geometry while cultivating peace awareness, including conflict prevention, resolution, and mediation skills.
+                  The primary objective of SOLVEAD is to holistically develop learners by integrating cognitive and socio-emotional dimensions of learning. It aims to deepen students&apos; conceptual understanding of Geometry while cultivating peace awareness, including conflict prevention, resolution, and mediation skills.
                 </p>
               </div>
 

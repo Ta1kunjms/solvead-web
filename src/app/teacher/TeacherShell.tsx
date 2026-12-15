@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { clearClientCaches } from "@/lib/clear-client-caches";
 
 type NavItem = {
   href: string;
@@ -44,6 +45,7 @@ export function TeacherShell({ children }: { children: ReactNode }) {
     if (supabase) {
       await supabase.auth.signOut();
     }
+    clearClientCaches();
     router.push("/");
   };
 

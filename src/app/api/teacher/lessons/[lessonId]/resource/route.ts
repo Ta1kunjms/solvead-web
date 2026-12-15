@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { isUuid, requireTeacher } from "@/lib/server/auth";
 
 type Params = {
   lessonId: string;
@@ -32,38 +33,12 @@ function expectedResourcePath(lessonId: string) {
   return `lessons/${lessonId}/resource`;
 }
 
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient();
-
-  if (!supabase) {
-    return { supabase: null, userId: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) };
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
-  }
-
-  const { data: roleRecord } = await supabase
-    .from("app_user_roles")
-    .select("role")
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, userId: null, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) };
-  }
-
-  return { supabase, userId: user.id, error: null };
-}
 
 async function verifyLessonAccess(
   supabase: NonNullable<Awaited<ReturnType<typeof getSupabaseServerClient>>>,
   lessonId: string,
 ) {
+  if (!isUuid(lessonId)) return false;
   const { data: lesson } = await supabase
     .from("lessons")
     .select("id")
@@ -75,9 +50,7 @@ async function verifyLessonAccess(
 
 export async function POST(request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher();
-  if (auth.error) {
-    return auth.error;
-  }
+  if (!auth.ok) return auth.response;
 
   const { supabase } = auth;
   if (!supabase) {
@@ -113,7 +86,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<P
   }
 
   const { data: publicUrlData } = supabase.storage.from(RESOURCE_BUCKET).getPublicUrl(path);
-  const resourceUrl = publicUrlData.publicUrl;
+  // Same path on re-upload: add a version param so browsers/CDN fetch the new file.
+  const resourceUrl = `${publicUrlData.publicUrl}?v=${Date.now()}`;
 
   const { error: updateError } = await supabase
     .from("lessons")
@@ -129,9 +103,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<P
 
 export async function DELETE(_request: NextRequest, { params }: { params: Promise<Params> }) {
   const auth = await requireTeacher();
-  if (auth.error) {
-    return auth.error;
-  }
+  if (!auth.ok) return auth.response;
 
   const { supabase } = auth;
   if (!supabase) {

@@ -1,81 +1,37 @@
 import * as classesRoute from '../../src/app/api/teacher/classes/route'
+import { createSupabaseMock, findFilter, roleTable } from '../helpers/supabase-mock'
 
-const getSupabaseServerClientMock = jest.fn()
-
-jest.mock('../../src/lib/supabase/server', () => ({
-  getSupabaseServerClient: () => getSupabaseServerClientMock(),
-}))
-
-type QueryResult = {
-  data: unknown
-  error: { message: string } | null
-}
-
-const buildQuery = (data: unknown, error: { message: string } | null = null) => {
-  const chain: {
-    select: jest.Mock
-    eq: jest.Mock
-    order: jest.Mock
-    maybeSingle: jest.Mock
-    then: (resolve: (value: QueryResult) => void) => Promise<void>
-  } = {
-    select: jest.fn(() => chain),
-    eq: jest.fn(() => chain),
-    order: jest.fn(() => chain),
-    maybeSingle: jest.fn(() => Promise.resolve({ data, error })),
-    then: (resolve) => Promise.resolve(resolve({ data, error })),
-  }
-
-  return chain
-}
+const serverClient = jest.fn()
+jest.mock('../../src/lib/supabase/server', () => ({ getSupabaseServerClient: () => serverClient() }))
+jest.mock('../../src/lib/supabase/admin', () => ({ getSupabaseAdmin: () => createSupabaseMock({}) }))
 
 describe('teacher classes api', () => {
-  beforeEach(() => {
-    getSupabaseServerClientMock.mockReset()
-  })
-
-  it('returns total_visible_students and merged summaries', async () => {
-    const classes = [
-      {
-        id: 'class-1',
-        teacher_id: 'teacher-1',
-        class_name: 'Grade 7',
-        section: null,
-        grade_level: null,
-        archived: false,
-        created_at: '2024-01-01T00:00:00Z',
-        updated_at: '2024-01-01T00:00:00Z',
+  it('returns only the caller\'s classes with merged summaries', async () => {
+    const client = createSupabaseMock({
+      user: { id: 'teacher-1' },
+      tables: {
+        app_user_roles: roleTable('teacher'),
+        classes: () => ({
+          data: [
+            {
+              id: 'class-1',
+              teacher_id: 'teacher-1',
+              class_name: 'Grade 7',
+              section: null,
+              grade_level: null,
+              archived: false,
+              created_at: '2024-01-01T00:00:00Z',
+              updated_at: '2024-01-01T00:00:00Z',
+            },
+          ],
+        }),
+        teacher_class_progress_summary: () => ({
+          data: [{ class_id: 'class-1', student_count: 3, average_best_score: 80, last_progress_at: null }],
+        }),
       },
-    ]
-    const summaries = [
-      {
-        class_id: 'class-1',
-        student_count: 3,
-        average_best_score: 80,
-        last_progress_at: null,
-      },
-    ]
-
-    const from = jest.fn((table: string) => {
-      if (table === 'app_user_roles') {
-        return buildQuery({ role: 'teacher' })
-      }
-      if (table === 'classes') {
-        return buildQuery(classes)
-      }
-      if (table === 'teacher_class_progress_summary') {
-        return buildQuery(summaries)
-      }
-      return buildQuery([])
-    })
-
-    getSupabaseServerClientMock.mockResolvedValue({
-      auth: {
-        getUser: jest.fn().mockResolvedValue({ data: { user: { id: 'teacher-1' } }, error: null }),
-      },
-      from,
       rpc: jest.fn().mockResolvedValue({ data: [{ student_id: 's1' }, { student_id: 's2' }], error: null }),
     })
+    serverClient.mockResolvedValue(client)
 
     const response = await classesRoute.GET()
     expect(response.status).toBe(200)
@@ -85,5 +41,8 @@ describe('teacher classes api', () => {
     expect(body.classes).toHaveLength(1)
     expect(body.classes[0].student_count).toBe(3)
     expect(body.classes[0].average_best_score).toBe(80)
+
+    const classesQuery = client.log.find((query) => query.table === 'classes')!
+    expect(findFilter(classesQuery, 'eq', 'teacher_id')?.args[1]).toBe('teacher-1')
   })
 })

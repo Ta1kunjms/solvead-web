@@ -1,119 +1,60 @@
-import { NextRequest, NextResponse } from "next/server"
-import { getSupabaseServerClient } from "@/lib/supabase/server"
+import { NextRequest, NextResponse } from "next/server";
+import { getTeacherStudentIds, isUuid, jsonError, requireTeacher, teacherOwnsClass } from "@/lib/server/auth";
+import { MAX_LEVEL } from "@/lib/progression-rules";
 
-async function requireTeacher() {
-  const supabase = await getSupabaseServerClient()
-
-  if (!supabase) {
-    return { supabase: null, error: NextResponse.json({ error: "Supabase not configured" }, { status: 500 }) }
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-
-  if (!user) {
-    return { supabase, error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) }
-  }
-
-  const { data: roleRecord } = await supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle()
-
-  if (roleRecord?.role !== "teacher") {
-    return { supabase, error: NextResponse.json({ error: "Forbidden: Teachers only" }, { status: 403 }) }
-  }
-
-  return { supabase, error: null }
-}
-
+/**
+ * Per-level completion counts for the caller's students, optionally for one
+ * class. Counts are computed over students the teacher actually teaches.
+ */
 export async function GET(request: NextRequest) {
-  const auth = await requireTeacher()
-  if (auth.error) {
-    return auth.error
-  }
+  const auth = await requireTeacher();
+  if (!auth.ok) return auth.response;
+  const { admin, user } = auth;
 
-  const { supabase } = auth
-  const { searchParams } = new URL(request.url)
-  const classId = searchParams.get("classId")
+  const classId = new URL(request.url).searchParams.get("classId");
+  let studentIds: string[];
 
   if (classId) {
-    const { data: classStudents } = await supabase
-      .from("class_students")
-      .select("user_id")
-      .eq("class_id", classId)
-      .eq("is_active", true)
-
-    if (classStudents && classStudents.length > 0) {
-      const studentIds = classStudents.map((s) => s.user_id)
-      const { data: completedData, error: completedError } = await supabase
-        .from("level_progress")
-        .select("level_number")
-        .eq("completed", true)
-        .in("user_id", studentIds)
-
-      if (completedError) {
-        return NextResponse.json({ error: completedError.message }, { status: 500 })
-      }
-
-      const levelCompleted = new Map<number, number>()
-      for (const row of completedData || []) {
-        const current = levelCompleted.get(row.level_number) || 0
-        levelCompleted.set(row.level_number, current + 1)
-      }
-
-      const result = Array.from({ length: 15 }, (_, i) => {
-        const level = i + 1
-        return {
-          level_number: level,
-          students_completed: levelCompleted.get(level) || 0,
-          students_not_completed: classStudents.length - (levelCompleted.get(level) || 0),
-        }
-      })
-
-      return NextResponse.json({ data: result })
+    if (!isUuid(classId) || !(await teacherOwnsClass(admin, user.id, classId))) {
+      return jsonError("Class not found", 404);
     }
+    const { data, error } = await admin
+      .from("class_students")
+      .select("student_id")
+      .eq("class_id", classId)
+      .eq("is_active", true);
+    if (error) return jsonError(error.message, 500);
+    studentIds = Array.from(new Set(((data ?? []) as Array<{ student_id: string }>).map((row) => row.student_id)));
+  } else {
+    studentIds = await getTeacherStudentIds(admin, user.id);
   }
 
-  try {
-    const { data: studentRoles, error: studentRolesError } = await supabase
-      .from("app_user_roles")
-      .select("user_id, role")
-      .eq("role", "student")
+  const completedByLevel = new Map<number, number>();
 
-    if (studentRolesError) {
-      console.error("studentRolesError:", studentRolesError)
-      return NextResponse.json({ error: "Failed to get students: " + studentRolesError.message }, { status: 500 })
-    }
-
-    const totalStudents = studentRoles?.length || 0
-    
-    const { data: completedData, error: completedError } = await supabase
+  // Chunk the id list to keep URLs short; each chunk returns at most chunk*15 rows.
+  for (let i = 0; i < studentIds.length; i += 50) {
+    const chunk = studentIds.slice(i, i + 50);
+    const { data, error } = await admin
       .from("level_progress")
       .select("level_number")
       .eq("completed", true)
-
-    if (completedError) {
-      console.error("completedError:", completedError)
-      return NextResponse.json({ error: "Failed to get progress: " + completedError.message }, { status: 500 })
+      .in("user_id", chunk)
+      .range(0, chunk.length * MAX_LEVEL);
+    if (error) return jsonError(error.message, 500);
+    for (const row of (data ?? []) as Array<{ level_number: number }>) {
+      completedByLevel.set(row.level_number, (completedByLevel.get(row.level_number) ?? 0) + 1);
     }
-
-    const levelCompleted = new Map<number, number>()
-    for (const row of completedData || []) {
-      const current = levelCompleted.get(row.level_number) || 0
-      levelCompleted.set(row.level_number, current + 1)
-    }
-
-    const result = Array.from({ length: 15 }, (_, i) => {
-      const level = i + 1
-      return {
-        level_number: level,
-        students_completed: levelCompleted.get(level) || 0,
-        students_not_completed: totalStudents - (levelCompleted.get(level) || 0),
-      }
-    })
-
-    return NextResponse.json({ data: result })
-  } catch (err) {
-    console.error("catch error:", err)
-    return NextResponse.json({ error: err instanceof Error ? err.message : "Unknown error" }, { status: 500 })
   }
+
+  const result = Array.from({ length: MAX_LEVEL }, (_, index) => {
+    const level = index + 1;
+    const completed = completedByLevel.get(level) ?? 0;
+    return {
+      level_number: level,
+      students_completed: completed,
+      students_not_completed: Math.max(0, studentIds.length - completed),
+    };
+  });
+
+  return NextResponse.json({ data: result });
 }
