@@ -234,8 +234,17 @@ function getErrorMessage(error: unknown): string {
   return "Network error while contacting authentication service.";
 }
 
+/**
+ * Where Supabase sends the user back after Gmail sign-in / email confirmation.
+ * Use the site the user is actually on, so a mis-set NEXT_PUBLIC_APP_URL (e.g.
+ * localhost baked into a production build) can't send them to the wrong place.
+ * This origin must be allowed under Supabase Auth -> URL Configuration.
+ */
 function getAppOrigin() {
-  return process.env.NEXT_PUBLIC_APP_URL ?? "https://solvead.vercel.app";
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return process.env.NEXT_PUBLIC_APP_URL || "https://solvead.vercel.app";
 }
 
 export default function Home() {
