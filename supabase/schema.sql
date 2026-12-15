@@ -596,7 +596,11 @@ after insert on public.player_profiles
 for each row
 execute function public.seed_level_progress_for_new_user();
 
-grant execute on function public.seed_level_progress_for_new_user() to authenticated;
+-- Trigger-only functions are not callable over the API (Supabase lint 0028/0029).
+revoke execute on function public.seed_level_progress_for_new_user() from public, anon, authenticated;
+revoke execute on function public.auto_enroll_student_to_single_class() from public, anon, authenticated;
+revoke execute on function public.handle_new_auth_user() from public, anon, authenticated;
+revoke execute on function public.teacher_visible_students() from public, anon;
 
 grant execute on function public.is_teacher(uuid) to authenticated;
 grant execute on function public.user_manages_class(uuid, uuid) to authenticated;
