@@ -1,27 +1,38 @@
 # SolveAd Web: Project State & Remediation Plan
 
-_Audit date: 2026-12-16 · Branch `master` @ `b44dd6a` · Supabase project `kgkrmqmuopfwermpgdkj` · Remediation implemented 2026-12-16 (see §0)_
+_Audit date: 2026-12-16 · Branch `master` @ `b44dd6a` · Supabase project `kgkrmqmuopfwermpgdkj` · Remediation deployed 2026-12-16 @ `7a1025e` (see §0)_
 
 This file records the state of the codebase and the live database as of the date above: what works, what is broken, what is insecure, and a phased plan to fix it. File references are clickable and relative to the repo root.
 
 ---
 
-## 0. Remediation status (updated 2026-12-16)
+## 0. Remediation status (updated 2026-12-16): deployed to production
 
-All six phases were implemented in the working tree (not yet committed). Section 3 below is kept as the original audit for reference; this section says what changed.
+All six phases are implemented, committed and **live on https://solvead.vercel.app**. Section 3 below is kept as the original audit for reference; this section says what changed and what is deployed.
 
-### ⚠️ Required actions before the new code is deployed
-1. **Apply the migration**: paste `supabase/migrations/20261216_security_and_progression.sql` into the Supabase SQL editor and run it. Then run `supabase/checks/verify_security.sql` and confirm the expected values. The new API code writes `activity_attempts.session_id` and `user_rewards.activity_id`, which only exist after the migration.
-2. **Hosting env**: rename `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY` to `SUPABASE_SERVICE_ROLE_KEY` (already done in `.env.local`), and set `TEACHER_SIGNUP_CODE` (or leave it empty to disable teacher self-registration).
-3. **Optional but recommended**: rotate the service-role key in the Supabase dashboard if any earlier deployment could have bundled it.
+### What is deployed
+| Layer | State |
+|---|---|
+| Code | `master` @ `7a1025e` (also on branch `security-hardening`). Commits: `1baa9d7` (security hardening, progression rewrite, broken-feature fixes) and `7a1025e` (revoke API execute on trigger-only functions) |
+| Hosting | Vercel project `ta1kunjms-projects/solvead`, production aliased to `solvead.vercel.app`; redeployed after the env change |
+| Vercel env (Production) | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_APP_URL`, `SUPABASE_SERVICE_ROLE_KEY` (server-only; the old `NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY` is removed), `TEACHER_SIGNUP_CODE` (set; the value is only in Vercel, never in the repo), `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` |
+| Vercel env (Preview) | Only the Supabase URL/anon key and Google OAuth. **No service key and no teacher code**, so preview deployments fail on submissions, uploads and teacher pages |
+| Database | Both migrations applied to `kgkrmqmuopfwermpgdkj`: `20261216_security_and_progression.sql` and `20261216b_revoke_function_execute.sql`. `supabase/schema.sql` matches the live state |
 
-### Verified after the changes
-- `npm run lint`: 0 errors, 0 warnings (was 9 errors, 10 warnings).
-- `jest`: 15 suites, 79 tests, all passing (was 4 failing). New suites cover quiz grading, the progression state machine, file/path safety, bridge injection, the proxy CSRF guard, and teacher scoping.
-- `tsc --noEmit`: clean, tests included.
-- `next build`: passes; the proxy is registered; the service-role key appears in 0 client chunks.
-- Production smoke test on localhost: anonymous teacher API → 401; `Origin: null` / cross-site POST → 403; path traversal → 404; activity HTML served with the CSP `sandbox`.
-- **Not verified live:** the migration hasn't been applied yet (no DB credentials/CLI here), so RLS behavior is verified by review and by `verify_security.sql`, not by running it.
+### Verified live (2026-12-16)
+- **Database** (`supabase/checks/verify_security.sql`): browser roles cannot read `answer_key`; the `on_auth_user_created` trigger exists; there are 0 browser write policies on progress/attempts/answers/rewards/roles; both views have `security_invoker=true`; the global leaderboard RPC is not executable by anon/authenticated; 0 users without a role; the private `activity-submissions` bucket exists; `level_progress.approval_status` defaults to `pending`.
+- **Production HTTP smoke test**: home 200; anonymous teacher API, claim-teacher and leaderboard → 401; `Origin: null` and cross-site POSTs → 403; activity HTML is served with the CSP `sandbox` (no `allow-same-origin`); the new service worker (`solvead-pwa-v2`) is live; with the public anon key, the answer-key query returns permission denied (42501) and the leaderboard RPC returns 401.
+- **Supabase security advisor**: the lints for anon/authenticated-executable SECURITY DEFINER functions were resolved for trigger-only functions and `teacher_visible_students`. Still reported, by design: `is_teacher`, `teaches_student`, `teaches_student_path`, `user_manages_class` (RLS policies call them; they return false when signed out) and `rls_auto_enable` (a live-only function not in the repo).
+- **Local**: lint 0 errors/0 warnings; 15 test suites / 79 tests passing; `tsc` clean; `next build` passes; the service-role key appears in 0 client chunks.
+- **Not yet verified**: a real end-to-end run with a teacher and a student account (sign-up with the code, class enrollment, play, approve, deny, H5P/ZIP scoring inside the sandbox). See `RELEASE_CHECKLIST.md` §4.
+
+### Remaining manual actions
+1. Run the two-account smoke test in `RELEASE_CHECKLIST.md` §4, including one real H5P or ZIP game.
+2. As the teacher, create a class and enroll students (by LRN). Teachers only see students in their own classes.
+3. Turn on leaked-password protection: Supabase Dashboard → Authentication (advisor warning).
+4. Optional: rotate the service-role key, then update Vercel and `.env.local`.
+5. Optional: add `SUPABASE_SERVICE_ROLE_KEY` (and `TEACHER_SIGNUP_CODE` if wanted) to the Vercel **Preview** environment.
+6. Optional: `supabase db pull` with the CLI to capture live-only objects such as `rls_auto_enable`.
 
 ### Finding → status
 | ID | Status | Where |
