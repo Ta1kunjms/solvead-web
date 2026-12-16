@@ -121,13 +121,18 @@ export async function publishActivityContent(
     if (!entry) return { ok: false, error: "No HTML file found in ZIP" };
     entryPath = entry;
 
-    files = entries
-      .filter((item) => !item.entryName.startsWith("__MACOSX/"))
-      .map((item) => ({
-        path: versionedContentPath(activityId, version, item.entryName),
-        data: item.getData(),
-        contentType: getContentType(item.name),
-      }));
+    try {
+      files = entries
+        .filter((item) => !item.entryName.startsWith("__MACOSX/"))
+        .map((item) => ({
+          path: versionedContentPath(activityId, version, item.entryName),
+          data: item.getData(),
+          contentType: getContentType(item.name),
+        }));
+    } catch {
+      // Damaged files, or files that unpack to more than the size they declare.
+      return { ok: false, error: "The ZIP file is damaged. Create it again, then upload the new one." };
+    }
   } else if (lower.endsWith(".html") || lower.endsWith(".htm")) {
     entryPath = "index.html";
     files = [{ path: versionedContentPath(activityId, version, entryPath), data: buffer, contentType: getContentType(entryPath) }];

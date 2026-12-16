@@ -2,6 +2,7 @@
 
 // Sign-in, teacher-access, onboarding and rotate screens for the home page.
 // Moved out of src/app/page.tsx; markup unchanged. State stays in page.tsx and is passed in.
+import { DeveloperCredit } from "./DeveloperCredit";
 import type { CSSProperties, Dispatch, FormEvent, SetStateAction } from "react";
 import Image from "next/image";
 import type { getCopy } from "@/lib/i18n";
@@ -140,6 +141,7 @@ export function AuthScreen({ authBackgroundStyle, authMode, authRole, form, hand
       <p className="mx-auto max-w-2xl rounded-lg bg-[#fdf2d8]/95 px-4 py-2 text-center text-sm font-bold text-[#5d401f] shadow">
         {status}
       </p>
+      <DeveloperCredit className="rounded-full bg-[#fdf2d8]/95 px-4 py-1 text-[#5d401f] shadow" />
     </div>
   </div>
   );

@@ -7,6 +7,8 @@ test.describe('Home auth shell smoke', () => {
     await expect(page.getByRole('heading', { name: 'Login' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Login' })).toBeVisible()
 
+    await expect(page.getByRole('link', { name: 'Taikun' })).toHaveAttribute('href', 'https://tycoonjamesflores.vercel.app')
+
     await page.getByRole('button', { name: /Need an account\? Register/ }).click()
 
     await expect(page.getByRole('heading', { name: 'Create Account' })).toBeVisible()

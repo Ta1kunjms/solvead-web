@@ -2,6 +2,7 @@
 
 // Home-map panels and modals, moved out of src/app/page.tsx (markup unchanged).
 import Image from "next/image";
+import { DeveloperCredit } from "../home/DeveloperCredit";
 import type { getCopy } from "@/lib/i18n";
 
 type Copy = ReturnType<typeof getCopy>;
@@ -190,8 +191,9 @@ export function AboutGameModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        <div className="mt-4 text-center text-xs font-semibold text-[#6b4a22]">
-          Version {new Date().getFullYear()} Taikun. All rights reserved.
+        <div className="mt-4 text-center text-xs font-semibold text-[#5a3d16] phone:mt-2">
+          <DeveloperCredit />
+          © {new Date().getFullYear()} Taikun. All rights reserved.
         </div>
       </div>
     </div>

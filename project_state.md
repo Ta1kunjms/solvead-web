@@ -54,7 +54,7 @@ All six phases are implemented, committed and **live on https://solvead.vercel.a
   - Backgrounds converted to WebP; Filipino for all new text.
 - **Code**: `page.tsx` 2,076 → 1,596 lines. Screens live in `src/app/components/home/` (`OnboardingScreens`, `SettingsPanel`, `types`) and `src/app/components/map/` (`MapLevelMarker`, `MapHud`, `HomeModals`).
 - **Checks**:
-  - 108 unit tests; lint, type-check and production build pass.
+  - 110 unit tests; lint, type-check and production build pass.
   - Playwright: 53 passing (preview pages with stubbed data, axe WCAG A/AA, keyboard, dialogs; `e2e/home-map.spec.ts` runs the real Home page with a made-up student and stubbed data on 7 screen sizes and checks that all 15 levels open the right one).
   - Phone text and refresh fix (deployed 2026-12-16): level, lesson and activity pages and the two map pop-ups are no longer drawn at desktop size and shrunk. Smallest text on phones is 14px (was 3-7px). `StudentPageFrame` is the shared page background; `useViewport` replaces `useResponsiveScale`. Covered by `e2e/phone-pages.spec.ts`.
   - 5 sign-in tests (`e2e/teacher-authenticated-flows.spec.ts`, `e2e/student-authenticated-flows.spec.ts`) are written but skipped until `TEACHER_E2E_EMAIL` / `TEACHER_E2E_PASSWORD` and `STUDENT_E2E_LOGIN` / `STUDENT_E2E_PASSWORD` are set. They are read-only.
@@ -63,8 +63,9 @@ All six phases are implemented, committed and **live on https://solvead.vercel.a
   - Limits live in `src/lib/upload-limits.ts`: lesson files 25 MB after compression (checked again on the server), student files and photos 4 MB after compression (Vercel refuses requests above 4.5 MB).
   - Each upload gets a new file name; the replaced file is deleted after the new one is saved. Deleting a lesson, or linking it to another website, deletes its stored file.
   - Tests: `__tests__/lib/compression.test.ts`, `__tests__/api/teacher-lesson-resource.test.ts`, `e2e/lesson-upload.spec.ts`. Not yet tested: a real upload to Supabase.
+- **Security updates** (deployed 2026-12-16): Next.js 16.2.2 to 16.5.2, adm-zip 0.5 to 0.6.1 and smaller packages. `npm audit --omit=dev` reports 0 problems; 19 moderate ones remain in test tools only. Rigged or damaged activity ZIPs are refused with a message. Stricter lint advice from the new version is shown as warnings (14).
+- **Credit**: "Developed by Taikun" (`DeveloperCredit`) on the sign-in screen and in About the Game.
 - **Still requires the owner**:
-  - Run `supabase/migrations/20261217_lesson_file_limit.sql` (storage limit 200 MB to 25 MB).
   - Run the sign-in tests with test accounts.
   - Turn on leaked-password protection (Supabase dashboard).
   - Optional: rotate the service-role key.
@@ -145,7 +146,7 @@ All six phases are implemented, committed and **live on https://solvead.vercel.a
 
 A game-styled geometry learning web app (thesis project). Students sign in with an LRN or Gmail, pick an avatar, and progress through a 15-level map. Each level has lessons (PPT/PDF resources) and activities: built-in quizzes or uploaded HTML/H5P games. Finishing a level asks the teacher for approval before the next one unlocks. Teachers manage classes and content, approve levels, view attempts and screenshots, and see a leaderboard.
 
-**Stack:** Next.js 16.2 (App Router, Turbopack), React 19, Tailwind 4, Supabase (Auth + Postgres + Storage + Realtime), `@supabase/ssr`, `adm-zip`. Tests: Jest + Playwright.
+**Stack:** Next.js 16.5 (App Router, Turbopack), React 19, Tailwind 4, Supabase (Auth + Postgres + Storage + Realtime), `@supabase/ssr`, `adm-zip`. Tests: Jest + Playwright.
 
 ### Layout
 ```
