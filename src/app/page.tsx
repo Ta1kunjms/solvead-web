@@ -9,7 +9,7 @@ import { computeStreak, findNextLevel, mapMarkerState } from "@/lib/progression-
 import { formatCopy } from "@/lib/i18n";
 import { MapLevelMarker } from "./components/map/MapLevelMarker";
 import { MapHud } from "./components/map/MapHud";
-import { useResponsiveScale } from "@/lib/useResponsiveScale";
+import { useViewport } from "@/lib/useViewport";
 import ProfileButton from "./components/ProfileButton";
 import { LEVEL_POSITIONS, levelIconSize } from "./components/map/level-layout";
 import { SettingsPanel } from "./components/home/SettingsPanel";
@@ -204,7 +204,7 @@ export default function Home() {
   // Phones held upright get a "rotate" prompt on the map; students may choose to play in portrait anyway.
   const [allowPortrait, setAllowPortrait] = useState(false);
   const mapScrollRef = useRef<HTMLDivElement | null>(null);
-  const { isMobileViewport, isMobilePortrait, viewportWidth, viewportHeight } = useResponsiveScale();
+  const { isMobilePortrait, viewportWidth, viewportHeight } = useViewport();
 
   const filteredProfileIcons = useMemo(
     () => PROFILE_ICONS.filter((icon) => !selectedGender || icon.gender === selectedGender),
@@ -1469,10 +1469,10 @@ export default function Home() {
       />
 
       {showResearchersModal ? (
-        <ResearchersModal isMobileViewport={isMobileViewport} onClose={() => setShowResearchersModal(false)} />
+        <ResearchersModal onClose={() => setShowResearchersModal(false)} />
       ) : null}
 
-      {showAboutGame ? <AboutGameModal isMobileViewport={isMobileViewport} onClose={() => setShowAboutGame(false)} /> : null}
+      {showAboutGame ? <AboutGameModal onClose={() => setShowAboutGame(false)} /> : null}
 
       <audio ref={audioRef} src={CLICK_SOUND_SRC} preload="auto" />
     </div>

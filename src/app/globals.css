@@ -270,3 +270,15 @@ body {
   outline: 4px solid #ffe58a;
   outline-offset: 4px;
 }
+
+/* Student pages on phones: one step bigger small text, and 16px fields so iPhones do not zoom in when typing. */
+@media (max-width: 639px), (max-height: 500px) {
+  .student-page {
+    --text-xs: 0.875rem;
+    --text-sm: 1rem;
+  }
+  .student-page :is(input, textarea, select) {
+    font-size: 1rem;
+  }
+}
+

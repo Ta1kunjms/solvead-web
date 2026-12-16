@@ -155,7 +155,24 @@ for (const screen of Object.keys(SCREENS) as Screen[]) {
     const panel = (await settings.boundingBox())!
     expect(panel.x).toBeGreaterThanOrEqual(0)
     expect(panel.y + panel.height).toBeLessThanOrEqual(height)
-    await controls.menu.click()
+    for (const [item, title, close] of [
+      ["Researchers' Profile", 'Researchers profile', 'Close profile modal'],
+      ['About the Game', 'About the Game', 'Close about modal'],
+    ]) {
+      if (!(await settings.isVisible())) await controls.menu.click()
+      await settings.getByText(item, { exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: title })
+      await expect(dialog).toBeVisible()
+      await shoot(page, `${screen}-${close.split(' ')[1]}`)
+      const popup = (await dialog.boundingBox())!
+      expect(popup.y, title).toBeGreaterThanOrEqual(0)
+      expect(popup.y + popup.height, title).toBeLessThanOrEqual(height)
+      // Full size, not shrunk: the close button is easy to tap.
+      const closeButton = page.getByRole('button', { name: close })
+      expect((await closeButton.boundingBox())!.width).toBeGreaterThanOrEqual(40)
+      await closeButton.click()
+    }
+    if (await settings.isVisible()) await controls.menu.click()
     await controls.rankings.click()
     const board = page.locator('.panel-card').filter({ hasText: 'Student Number 1' })
     await expect(board).toBeVisible()

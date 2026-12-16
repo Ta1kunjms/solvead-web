@@ -55,8 +55,8 @@ All six phases are implemented, committed and **live on https://solvead.vercel.a
 - **Code**: `page.tsx` 2,076 → 1,596 lines. Screens live in `src/app/components/home/` (`OnboardingScreens`, `SettingsPanel`, `types`) and `src/app/components/map/` (`MapLevelMarker`, `MapHud`, `HomeModals`).
 - **Checks**:
   - 108 unit tests; lint, type-check and production build pass.
-  - Playwright: 41 passing (preview pages with stubbed data, axe WCAG A/AA, keyboard, dialogs; `e2e/home-map.spec.ts` runs the real Home page with a made-up student and stubbed data on 7 screen sizes and checks that all 15 levels open the right one).
-  - Known: `useResponsiveScale` reads the window during the first render, so reloading a level, lesson or activity page on a phone causes a hydration mismatch (zoom not applied until you navigate).
+  - Playwright: 53 passing (preview pages with stubbed data, axe WCAG A/AA, keyboard, dialogs; `e2e/home-map.spec.ts` runs the real Home page with a made-up student and stubbed data on 7 screen sizes and checks that all 15 levels open the right one).
+  - Phone text and refresh fix (deployed 2026-12-16): level, lesson and activity pages and the two map pop-ups are no longer drawn at desktop size and shrunk. Smallest text on phones is 14px (was 3-7px). `StudentPageFrame` is the shared page background; `useViewport` replaces `useResponsiveScale`. Covered by `e2e/phone-pages.spec.ts`.
   - 5 sign-in tests (`e2e/teacher-authenticated-flows.spec.ts`, `e2e/student-authenticated-flows.spec.ts`) are written but skipped until `TEACHER_E2E_EMAIL` / `TEACHER_E2E_PASSWORD` and `STUDENT_E2E_LOGIN` / `STUDENT_E2E_PASSWORD` are set. They are read-only.
 - **File compression** (deployed 2026-12-16):
   - Lesson files are compressed **in the teacher's browser** (web worker, `src/lib/compression/`) before upload; the original is never sent. PPTX, DOCX, XLSX and PDF: only the pictures are made smaller. Old PPT/DOC/XLS are refused with "Save As" advice. Videos, print-color (CMYK) pictures and ZIP/H5P/Lumi files are not compressed.

@@ -1,3 +1,4 @@
+import { StudentPageFrame } from "../components/StudentPageFrame"
 import Link from "next/link"
 import { redirect } from "next/navigation"
 import { getCopy } from "@/lib/i18n"
@@ -96,18 +97,10 @@ export default async function StudentRewardsPage() {
     .slice(0, 5)
 
   return (
-    <main
-      className={`min-h-screen px-6 py-10 text-[#3f2a12] ${baseFontSizeClass}`}
-      style={{
-backgroundColor: "#d9a55d",
-        backgroundImage: preferences.dark_mode
-          ? "url('/assets/backgrounds/homepage-darkmode.webp')"
-          : "url('/assets/backgrounds/level-background.webp')",
-        backgroundSize: "cover",
-        backgroundPosition: "center",
-        backgroundAttachment: "fixed",
-        filter: `brightness(${brightnessMultiplier})`,
-      }}
+    <StudentPageFrame
+      baseFontSizeClass={baseFontSizeClass}
+      brightnessMultiplier={brightnessMultiplier}
+      darkMode={preferences.dark_mode}
     >
       <section className="mx-auto max-w-5xl space-y-6">
         <div className="rounded-2xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-6 shadow-[0_0_60px_rgba(34,211,238,0.08)]">
@@ -173,6 +166,6 @@ backgroundColor: "#d9a55d",
           )}
         </article>
       </section>
-    </main>
+    </StudentPageFrame>
   )
 }

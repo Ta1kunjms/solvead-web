@@ -7,7 +7,7 @@ import { getBaseFontSizeClass, getBrightnessMultiplier } from "@/lib/preferences
 import { getUserPreferencesForServer } from "@/lib/preferences-server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { ActivityPlayerWrapper } from "../../../components/ActivityPlayerWrapper";
-import { ActivityPageClient } from "../../../components/ActivityPageClient";
+import { StudentPageFrame } from "../../../components/StudentPageFrame";
 
 type ActivityRecord = {
   id: string;
@@ -105,14 +105,12 @@ export default async function StudentActivityPage({ params }: { params: Promise<
   }
 
   return (
-    <ActivityPageClient
-      levelNumber={levelNumber}
-      copy={copy}
+    <StudentPageFrame
       baseFontSizeClass={baseFontSizeClass}
       brightnessMultiplier={brightnessMultiplier}
       darkMode={preferences.dark_mode}
     >
-      <section className="mx-auto max-w-5xl rounded-2xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-6">
+      <section className="mx-auto max-w-5xl rounded-2xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-6 phone:p-4">
         <p className="text-sm uppercase tracking-[0.2em] text-[#8a5a1c]">Level {levelNumber} {copy.levelActivities}</p>
         <h1 className="mt-2 text-3xl font-bold text-[#4b2f12]">{copy.requiredMissions}</h1>
         <p className="mt-2 text-[#5a3d1c]">{copy.completeRequiredActivities}</p>
@@ -158,7 +156,7 @@ export default async function StudentActivityPage({ params }: { params: Promise<
                          <HtmlActivityFrame
                            activityId={activity.id}
                            title={`Activity HTML ${activity.title}`}
-                           className="mt-3 h-[420px] w-full rounded-lg border border-[#b98a4f]/45 bg-white"
+                           className="mt-3 h-[420px] w-full phone:h-[75dvh] rounded-lg border border-[#b98a4f]/45 bg-white"
                          />
                        </div>
                      )}
@@ -192,6 +190,6 @@ export default async function StudentActivityPage({ params }: { params: Promise<
           </Link>
         </div>
       </section>
-    </ActivityPageClient>
+    </StudentPageFrame>
   );
 }

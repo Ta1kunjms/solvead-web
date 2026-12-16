@@ -68,16 +68,15 @@ export function HelpPanel({ copy }: { copy: Copy }) {
   );
 }
 
-export function ResearchersModal({ isMobileViewport, onClose }: { isMobileViewport: boolean; onClose: () => void }) {
+export function ResearchersModal({ onClose }: { onClose: () => void }) {
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 phone:p-2"
       onClick={onClose}
       role="presentation"
     >
       <div
-        style={isMobileViewport ? { transform: "scale(0.5)", transformOrigin: "center" } : undefined}
-        className="relative w-full max-w-5xl rounded-2xl border-4 border-[#c9a670] bg-gradient-to-b from-[#f7e9c8] via-[#e7c98e] to-[#d7a95f] p-6 shadow-2xl"
+        className="relative flex max-h-full w-full max-w-5xl flex-col rounded-2xl border-4 border-[#c9a670] bg-gradient-to-b from-[#f7e9c8] via-[#e7c98e] to-[#d7a95f] p-6 shadow-2xl phone:p-3"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -92,12 +91,12 @@ export function ResearchersModal({ isMobileViewport, onClose }: { isMobileViewpo
           ✕
         </button>
 
-        <div className="text-center mb-6">
+        <div className="mb-6 text-center phone:mb-3">
           <h2 className="ribbon-title text-2xl text-[#533414]">RESEARCH TEAM</h2>
           <p className="mt-1 text-sm font-semibold text-[#6b4827]">Meet the minds behind SOLVEAD</p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid min-h-0 grid-cols-1 gap-4 overflow-y-auto sm:grid-cols-3 phone:gap-3">
           {RESEARCHER_PROFILES.map((researcher) => (
             <article
               key={researcher.id}
@@ -122,16 +121,15 @@ export function ResearchersModal({ isMobileViewport, onClose }: { isMobileViewpo
   );
 }
 
-export function AboutGameModal({ isMobileViewport, onClose }: { isMobileViewport: boolean; onClose: () => void }) {
+export function AboutGameModal({ onClose }: { onClose: () => void }) {
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-3 sm:p-6"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-3 sm:p-6 phone:p-2"
       onClick={onClose}
       role="presentation"
     >
       <div
-        style={isMobileViewport ? { transform: "scale(0.5)", transformOrigin: "center" } : undefined}
-        className="relative w-[90vw] max-w-4xl rounded-2xl border-4 border-[#c9a670] bg-gradient-to-b from-[#f7e9c8] via-[#e7c98e] to-[#d7a95f] p-6 shadow-2xl"
+        className="relative flex max-h-full w-full max-w-4xl flex-col rounded-2xl border-4 border-[#c9a670] bg-gradient-to-b from-[#f7e9c8] via-[#e7c98e] to-[#d7a95f] p-6 shadow-2xl phone:p-3"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -140,17 +138,17 @@ export function AboutGameModal({ isMobileViewport, onClose }: { isMobileViewport
         <button
           type="button"
           onClick={onClose}
-          className="absolute right-3 top-3 rounded-full bg-[#f7e2b7] w-8 h-8 flex items-center justify-center text-[#5a3818] font-bold shadow hover:bg-[#f1d5a0] transition"
+          className="absolute right-3 top-3 rounded-full bg-[#f7e2b7] w-10 h-10 flex items-center justify-center text-[#5a3818] font-bold shadow hover:bg-[#f1d5a0] transition"
           aria-label="Close about modal"
         >
           ✕
         </button>
 
-        <div className="text-center mb-6">
+        <div className="mb-6 text-center phone:mb-3">
           <h2 className="ribbon-title text-2xl text-[#533414]">ABOUT THE GAME</h2>
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid min-h-0 grid-cols-1 gap-4 overflow-y-auto sm:grid-cols-2 phone:gap-3">
           <div className="bg-white/60 rounded-xl border-2 border-[#b3894d] p-4">
             <div className="flex items-center gap-2 mb-2">
               <span className="text-2xl">📐</span>

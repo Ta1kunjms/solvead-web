@@ -307,11 +307,11 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
   );
 
   const lessonCardClassName =
-    "group relative mx-auto w-full max-w-[560px] transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70";
+    "group relative mx-auto w-full max-w-[560px] phone:landscape:max-w-[min(100%,calc((100dvh-7rem)*1.41))] transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70";
 
   return (
     <>
-      <div className="mt-8 grid w-full max-w-6xl gap-6 pb-10 md:mt-14 md:grid-cols-2">
+      <div className="mt-8 grid w-full max-w-6xl gap-6 pb-10 md:mt-14 md:grid-cols-2 phone:mt-4 phone:gap-4 phone:pb-4 phone:landscape:grid-cols-2">
         {lessonResourceUrl ? (
           <a
             href={lessonResourceUrl}
@@ -336,7 +336,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
           <Link
             href={`/student/levels/${levelNumber}/activity`}
             aria-label="Open activity"
-            className="group relative mx-auto w-full max-w-[560px] transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70"
+            className="group relative mx-auto w-full max-w-[560px] phone:landscape:max-w-[min(100%,calc((100dvh-7rem)*1.41))] transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70"
           >
             <Image
               src="/assets/lesson-activity/wooden-border.png"
@@ -366,7 +366,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                 setPendingGameResult(null);
                 setActiveActivity({ ...activity, sessionId: createSessionId() });
               }}
-              className="group relative mx-auto w-full max-w-[560px] cursor-pointer bg-transparent p-0 text-left transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70"
+              className="group relative mx-auto w-full max-w-[560px] phone:landscape:max-w-[min(100%,calc((100dvh-7rem)*1.41))] cursor-pointer bg-transparent p-0 text-left transition-transform duration-200 hover:scale-105 active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/70"
             >
               <Image
                 src="/assets/lesson-activity/wooden-border.png"
@@ -457,27 +457,27 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
               )}
             </div>
 
-            <div className="border-t-4 border-[#c9a670] bg-gradient-to-b from-[#6b3f17] to-[#4a2a0f] px-4 py-4 sm:px-6">
-              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 rounded-xl border-2 border-[#c9a670]/70 bg-[#fbf1da] px-4 py-3 text-[#3f2a12] shadow-[0_6px_14px_rgba(0,0,0,0.35)]">
+            <div className="border-t-4 border-[#c9a670] bg-gradient-to-b from-[#6b3f17] to-[#4a2a0f] px-4 py-4 sm:px-6 phone:px-2 phone:py-1.5">
+              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 rounded-xl border-2 border-[#c9a670]/70 bg-[#fbf1da] px-4 py-3 text-[#3f2a12] shadow-[0_6px_14px_rgba(0,0,0,0.35)] phone:px-3 phone:py-1.5">
                 <div>
                   {UNGRADED_TYPES.includes(activeActivity.activity_type ?? "") ? (
                     <>
                       <p className="text-base font-black text-[#4b2f12]">Finished reading?</p>
-                      <p className="text-sm font-semibold text-[#6b4a24]">Mark as completed when you&apos;re done.</p>
+                      <p className="text-sm font-semibold text-[#6b4a24] phone:landscape:hidden">Mark as completed when you&apos;re done.</p>
                     </>
                   ) : pendingGameResult ? (
                     <>
                       <p className="text-base font-black text-[#1d6b34]">
                         Score: {pendingGameResult.score}/{pendingGameResult.maxScore}
                       </p>
-                      <p className="text-sm font-semibold text-[#6b4a24]">
+                      <p className="text-sm font-semibold text-[#6b4a24] phone:landscape:hidden">
                         {pendingGameResult.passed ? "Passed!" : "Try again to improve"}
                       </p>
                     </>
                   ) : (
                     <>
                       <p className="text-base font-black text-[#4b2f12]">Finished the activity?</p>
-                      <p className="text-sm font-semibold text-[#6b4a24]">
+                      <p className="text-sm font-semibold text-[#6b4a24] phone:landscape:hidden">
                         Submit when you&apos;re done. Your teacher will review.
                       </p>
                     </>
@@ -495,8 +495,8 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
             </div>
 
             {showScreenshotModal && (
-              <div className="absolute inset-0 z-60 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm">
-                <div className="w-full max-w-md rounded-2xl border border-[#b98a4f]/50 bg-[#fbf1da] p-6 shadow-2xl">
+              <div className="absolute inset-0 z-60 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm">
+                <div className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-[#b98a4f]/50 bg-[#fbf1da] p-6 shadow-2xl phone:p-4">
                   <h3 className="text-lg font-semibold text-[#3f2a12]">Submit Activity Result</h3>
 
                   {activeActivity.output_type === "text" ? (
