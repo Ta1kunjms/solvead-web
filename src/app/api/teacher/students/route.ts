@@ -14,13 +14,63 @@ type StudentDirectoryEntry = {
 export async function GET() {
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
+  const { admin, user } = auth;
 
   // Scoped to students enrolled in the caller's classes (see teacher_visible_students()).
   const { data, error } = await auth.supabase.rpc("teacher_visible_students");
   if (error) return jsonError(error.message, 500);
 
   const students = ((data ?? []) as StudentDirectoryEntry[]).filter(Boolean);
-  return NextResponse.json({ students, total_visible_students: students.length });
+  const ids = students.map((student) => student.student_id);
+
+  // Class membership and a progress summary per student, for the directory table and filters.
+  const { data: classRows } = await admin.from("classes").select("id, class_name").eq("teacher_id", user.id);
+  const classes = (classRows ?? []) as Array<{ id: string; class_name: string }>;
+  const classIds = classes.map((row) => row.id);
+  const classNames = new Map(classes.map((row) => [row.id, row.class_name]));
+
+  const [{ data: memberships }, { data: progressRows }] = await Promise.all([
+    classIds.length > 0 && ids.length > 0
+      ? admin.from("class_students").select("class_id, student_id").eq("is_active", true).in("class_id", classIds).in("student_id", ids)
+      : Promise.resolve({ data: [] as Array<{ class_id: string; student_id: string }> }),
+    ids.length > 0
+      ? admin
+          .from("level_progress")
+          .select("user_id, completed, approval_status, updated_at")
+          .in("user_id", ids)
+          .range(0, ids.length * 15)
+      : Promise.resolve({ data: [] as Array<{ user_id: string; completed: boolean; approval_status: string | null; updated_at: string }> }),
+  ]);
+
+  const classesByStudent = new Map<string, Array<{ id: string; name: string }>>();
+  for (const row of (memberships ?? []) as Array<{ class_id: string; student_id: string }>) {
+    const list = classesByStudent.get(row.student_id) ?? [];
+    list.push({ id: row.class_id, name: classNames.get(row.class_id) ?? "Class" });
+    classesByStudent.set(row.student_id, list);
+  }
+
+  const summary = new Map<string, { completed: number; pending: number; redo: number; lastActivity: string | null }>();
+  for (const row of (progressRows ?? []) as Array<{ user_id: string; completed: boolean; approval_status: string | null; updated_at: string }>) {
+    const entry = summary.get(row.user_id) ?? { completed: 0, pending: 0, redo: 0, lastActivity: null };
+    if (row.completed) entry.completed += 1;
+    if (row.completed && row.approval_status === "pending") entry.pending += 1;
+    if (row.approval_status === "denied") entry.redo += 1;
+    if (!entry.lastActivity || row.updated_at > entry.lastActivity) entry.lastActivity = row.updated_at;
+    summary.set(row.user_id, entry);
+  }
+
+  return NextResponse.json({
+    students: students.map((student) => ({
+      ...student,
+      classes: classesByStudent.get(student.student_id) ?? [],
+      completed_levels: summary.get(student.student_id)?.completed ?? 0,
+      pending_levels: summary.get(student.student_id)?.pending ?? 0,
+      redo_levels: summary.get(student.student_id)?.redo ?? 0,
+      last_activity: summary.get(student.student_id)?.lastActivity ?? null,
+    })),
+    classes: classes.map((row) => ({ id: row.id, name: row.class_name })),
+    total_visible_students: students.length,
+  });
 }
 
 /**

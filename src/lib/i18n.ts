@@ -1,6 +1,27 @@
 import type { AppLanguage } from "@/lib/preferences";
 
 type CopyKey =
+  | "hudStreak"
+  | "streakDays"
+  | "mapLevel"
+  | "mapLevelLocked"
+  | "mapLevelAwaiting"
+  | "mapLevelRedo"
+  | "mapLockedLabel"
+  | "mapOpening"
+  | "mapUnlocked"
+  | "hudLevels"
+  | "hudStars"
+  | "hudPoints"
+  | "hudSummary"
+  | "menuLabel"
+  | "rankingsLabel"
+  | "signOut"
+  | "rotateTitle"
+  | "rotateBody"
+  | "playAnyway"
+  | "noPlayersYet"
+  | "loadingLabel"
   | "leaderboards"
   | "topPlayers"
   | "settings"
@@ -55,6 +76,27 @@ type CopyKey =
 
 const COPY: Record<AppLanguage, Record<CopyKey, string>> = {
   English: {
+    hudStreak: "Day streak",
+    streakDays: "{days}-day streak",
+    mapLevel: "Level {level}",
+    mapLevelLocked: "Level {level} is locked. Your teacher unlocks it after approving the previous level.",
+    mapLevelAwaiting: "Level {level} is completed and awaiting your teacher's approval.",
+    mapLevelRedo: "Your teacher asked you to redo Level {level}.",
+    mapLockedLabel: "Locked",
+    mapOpening: "Opening Level {level}…",
+    mapUnlocked: "Level {level} is now unlocked!",
+    hudLevels: "Levels",
+    hudStars: "Stars",
+    hudPoints: "Points",
+    hudSummary: "Your stars, points and day streak",
+    menuLabel: "Menu",
+    rankingsLabel: "Rankings",
+    signOut: "Sign out",
+    rotateTitle: "Rotate your phone",
+    rotateBody: "The map works best in landscape. Turn your phone sideways, or play in portrait.",
+    playAnyway: "Play in portrait",
+    noPlayersYet: "No players yet.",
+    loadingLabel: "Loading…",
     leaderboards: "LEADERBOARDS",
     topPlayers: "Top 1-10 Players",
     settings: "SETTINGS",
@@ -108,6 +150,27 @@ const COPY: Record<AppLanguage, Record<CopyKey, string>> = {
     lrnAlreadyTaken: "That LRN is already used by another account.",
   },
   Filipino: {
+    hudStreak: "Sunod-sunod",
+    streakDays: "{days} araw na sunod-sunod",
+    mapLevel: "Antas {level}",
+    mapLevelLocked: "Naka-lock ang Antas {level}. Bubuksan ito ng iyong guro pagkatapos aprubahan ang naunang antas.",
+    mapLevelAwaiting: "Tapos na ang Antas {level} at naghihintay ng pag-apruba ng iyong guro.",
+    mapLevelRedo: "Pinapaulit ng iyong guro ang Antas {level}.",
+    mapLockedLabel: "Naka-lock",
+    mapOpening: "Binubuksan ang Antas {level}…",
+    mapUnlocked: "Bukas na ang Antas {level}!",
+    hudLevels: "Antas",
+    hudStars: "Bituin",
+    hudPoints: "Puntos",
+    hudSummary: "Iyong mga bituin, puntos at sunod-sunod na araw",
+    menuLabel: "Menu",
+    rankingsLabel: "Ranggo",
+    signOut: "Mag-sign out",
+    rotateTitle: "I-rotate ang iyong telepono",
+    rotateBody: "Mas maganda ang mapa kapag naka-landscape. Ipihit ang telepono, o maglaro nang naka-portrait.",
+    playAnyway: "Maglaro nang naka-portrait",
+    noPlayersYet: "Wala pang manlalaro.",
+    loadingLabel: "Naglo-load…",
     leaderboards: "LEADERBOARDS",
     topPlayers: "Nangungunang 1-10 na Manlalaro",
     settings: "SETTINGS",
@@ -164,4 +227,9 @@ const COPY: Record<AppLanguage, Record<CopyKey, string>> = {
 
 export function getCopy(language: AppLanguage): Record<CopyKey, string> {
   return COPY[language] ?? COPY.English;
+}
+
+/** Fills `{name}` placeholders in a copy string. */
+export function formatCopy(text: string, values: Record<string, string | number>): string {
+  return text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
 }

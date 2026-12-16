@@ -4,10 +4,10 @@ import { isUuid, jsonError, requireUser } from "@/lib/server/auth";
 import { applyPassedActivity, canAccessLevel, loadPublishedActivity } from "@/lib/server/progression";
 import { isUngradedActivityType, normalizeGameScore, resolvePassingScore } from "@/lib/progression-rules";
 import { sanitizeFileName } from "@/lib/activity-files";
+import { MAX_STUDENT_UPLOAD_BYTES } from "@/lib/upload-limits";
 import { buildScreenshotStoragePath, SCREENSHOT_BUCKET, validateScreenshotFile } from "@/lib/screenshot";
 
 const SUBMISSIONS_BUCKET = "activity-submissions";
-const MAX_SUBMISSION_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_TEXT_RESPONSE_LENGTH = 5000;
 const SESSION_PATTERN = /^[A-Za-z0-9._:-]{8,100}$/;
 
@@ -130,7 +130,7 @@ export async function POST(request: NextRequest) {
   } else if (outputType === "file") {
     const file = body.submission_file;
     if (!file) return jsonError("File upload required", 400);
-    if (file.size > MAX_SUBMISSION_FILE_BYTES) return jsonError("File exceeds 25MB limit", 400);
+    if (file.size > MAX_STUDENT_UPLOAD_BYTES) return jsonError("The file must be 4 MB or smaller", 400);
     const path = `${user.id}/${activity.id}/${attemptId}-${sanitizeFileName(file.name)}`;
     const mime = file.type || "application/octet-stream";
     const { error } = await admin.storage

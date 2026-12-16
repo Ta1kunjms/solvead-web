@@ -4,6 +4,7 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import Link from "next/link";
 import { ActivityItemManager } from "../../../components/ActivityItemManager";
 import { ActivityEditorPanel } from "../../../components/ActivityEditorPanel";
+import { PageHeader } from "@/components/teacher/ui";
 
 type Params = {
   activityId: string;
@@ -75,18 +76,15 @@ export default async function EditActivityPage({ params }: { params: Promise<Par
 
   return (
     <section className="space-y-6">
-      <div className="teacher-panel teacher-entrance p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="teacher-eyebrow">Edit Activity</p>
-            <h1 className="teacher-title mt-2">{activity.title}</h1>
-            <p className="teacher-subtitle mt-1">Level {levelNumber}: {levelTitle}</p>
-          </div>
-          <Link href="/teacher/content" className="teacher-button-ghost">
-            Back to Content
+      <PageHeader
+        title={activity.title}
+        description={`Level ${levelNumber}: ${levelTitle}`}
+        actions={
+          <Link href={`/teacher/content?level=${levelNumber}&tab=activities`} className="teacher-button-ghost">
+            Back to levels & activities
           </Link>
-        </div>
-      </div>
+        }
+      />
 
       <ActivityEditorPanel
         activity={activity as {

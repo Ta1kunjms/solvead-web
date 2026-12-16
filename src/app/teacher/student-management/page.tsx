@@ -1,16 +1,12 @@
-import { Suspense } from "react"
-import StudentManagementClient from "./StudentManagementClient"
+import { Suspense } from "react";
+import { StudentsDirectory } from "./StudentsDirectory";
+
+export const metadata = { title: "Students · SolveAd Teacher" };
 
 export default function StudentManagementPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="teacher-panel p-5">
-          <p className="teacher-helper">Loading student management...</p>
-        </div>
-      }
-    >
-      <StudentManagementClient />
+    <Suspense fallback={<p className="text-sm text-sa-muted">Loading students…</p>}>
+      <StudentsDirectory />
     </Suspense>
-  )
+  );
 }

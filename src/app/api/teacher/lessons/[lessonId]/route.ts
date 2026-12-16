@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { getSupabaseServerClient } from "@/lib/supabase/server"
 import { isUuid, requireTeacher } from "@/lib/server/auth"
 import { sanitizeResourceUrl } from "@/lib/activity-config"
+import { removeLessonFiles } from "@/lib/server/lesson-storage"
+import { LESSON_RESOURCE_BUCKET } from "@/lib/upload-limits"
 
 type Params = {
   lessonId: string
@@ -64,7 +66,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   const auth = await requireTeacher()
   if (!auth.ok) return auth.response
 
-  const { supabase } = auth
+  const { supabase, admin } = auth
 
   if (!supabase) {
     return NextResponse.json({ error: "Supabase not configured" }, { status: 500 })
@@ -111,6 +113,11 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     return NextResponse.json({ error: "Lesson not found" }, { status: 404 })
   }
 
+  // The lesson now has no link, or one to another website: its uploaded file is no longer used.
+  if (typeof updates.ppt_url !== "undefined" && !updates.ppt_url?.includes(`/${LESSON_RESOURCE_BUCKET}/`)) {
+    await removeLessonFiles(admin, lessonId)
+  }
+
   return NextResponse.json({ lesson: data })
 }
 
@@ -118,7 +125,7 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
   const auth = await requireTeacher()
   if (!auth.ok) return auth.response
 
-  const { supabase } = auth
+  const { supabase, admin } = auth
 
   if (!supabase) {
     return NextResponse.json({ error: "Supabase not configured" }, { status: 500 })
@@ -136,5 +143,6 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     return NextResponse.json({ error: error.message }, { status: 500 })
   }
 
+  await removeLessonFiles(admin, lessonId)
   return NextResponse.json({ success: true })
 }

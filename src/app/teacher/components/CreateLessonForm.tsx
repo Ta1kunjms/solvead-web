@@ -1,7 +1,11 @@
 "use client";
 
 import { FormEvent, useCallback, useState } from "react";
-import { uploadLessonResource } from "@/lib/lesson-resource-upload";
+import { describeSavedFile, prepareLessonFile, uploadLessonResource } from "@/lib/lesson-resource-upload";
+import type { CompressedFile } from "@/lib/compression/client";
+import { formatFileSize, LESSON_FILE_ACCEPT, lessonFileTypeError } from "@/lib/upload-limits";
+import { useToast } from "@/components/teacher/feedback";
+import { UploadProgress, uploadStageLabel, type UploadStage } from "./UploadProgress";
 
 type Props = {
   levelId: string;
@@ -21,14 +25,15 @@ export function CreateLessonForm({ levelId, levelNumber, onClose, onSaved }: Pro
   });
   const [resourceFile, setResourceFile] = useState<File | null>(null);
   const [createdLessonId, setCreatedLessonId] = useState<string | null>(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [stage, setStage] = useState<UploadStage | null>(null);
+  const toast = useToast();
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
       setIsSubmitting(true);
       setError(null);
-      setUploadProgress(0);
+      setStage(null);
 
       try {
         const title = form.title.trim();
@@ -40,6 +45,13 @@ export function CreateLessonForm({ levelId, levelNumber, onClose, onSaved }: Pro
           setError("Lesson title is required");
           setIsSubmitting(false);
           return;
+        }
+
+        // Compress first, so a file that cannot be used does not leave an empty lesson behind.
+        let prepared: CompressedFile | null = null;
+        if (resourceFile) {
+          setStage({ step: "compressing", percent: 0 });
+          prepared = await prepareLessonFile(resourceFile, (percent) => setStage({ step: "compressing", percent }));
         }
 
         let lessonId = createdLessonId;
@@ -82,13 +94,14 @@ export function CreateLessonForm({ levelId, levelNumber, onClose, onSaved }: Pro
           }
         }
 
-        if (resourceFile && lessonId) {
+        if (prepared && lessonId) {
           try {
             await uploadLessonResource({
               lessonId,
-              file: resourceFile,
-              onProgress: setUploadProgress,
+              prepared,
+              onProgress: (percent) => setStage({ step: "uploading", percent }),
             });
+            toast(describeSavedFile(prepared));
           } catch (uploadErr) {
             setError(
               uploadErr instanceof Error
@@ -105,9 +118,11 @@ export function CreateLessonForm({ levelId, levelNumber, onClose, onSaved }: Pro
       } catch (err) {
         setError(err instanceof Error ? err.message : "Unknown error");
         setIsSubmitting(false);
+      } finally {
+        setStage(null);
       }
     },
-    [levelId, form, onClose, onSaved, resourceFile, createdLessonId],
+    [levelId, form, onClose, onSaved, resourceFile, createdLessonId, toast],
   );
 
   return (
@@ -163,36 +178,29 @@ export function CreateLessonForm({ levelId, levelNumber, onClose, onSaved }: Pro
           </div>
 
           <div>
-            <label className="teacher-label">Upload Resource File (PPT/PDF/Lumi)</label>
+            <label className="teacher-label" htmlFor="new-lesson-file">Upload lesson file</label>
             <input
+              id="new-lesson-file"
               type="file"
-              accept=".ppt,.pptx,.pdf,.doc,.docx,.xls,.xlsx,.csv,.zip,.h5p,.lumi"
+              accept={LESSON_FILE_ACCEPT}
+              disabled={isSubmitting}
               onChange={(e) => {
-                setResourceFile(e.target.files?.[0] ?? null);
-                setUploadProgress(0);
+                const file = e.target.files?.[0] ?? null;
+                setResourceFile(file);
+                setError(file ? lessonFileTypeError(file.name) : null);
               }}
               className="teacher-input"
             />
+            <p className="mt-1 text-xs text-slate-600">
+              PPTX, PDF, DOCX, XLSX, CSV, ZIP, H5P or Lumi. Pictures are compressed on your computer before
+              uploading. Limit after compressing: 25 MB.
+            </p>
             {resourceFile && (
-              <p className="mt-1 text-xs text-slate-500">Selected: {resourceFile.name}</p>
+              <p className="mt-1 text-xs text-slate-600">
+                Selected: {resourceFile.name} ({formatFileSize(resourceFile.size)})
+              </p>
             )}
-            {isSubmitting && uploadProgress > 0 && uploadProgress < 100 ? (
-              <div className="mt-2">
-                <div
-                  className="h-2 w-full overflow-hidden rounded-full bg-slate-200"
-                  role="progressbar"
-                  aria-valuenow={uploadProgress}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div
-                    className="h-full bg-emerald-500 transition-[width] duration-150"
-                    style={{ width: `${uploadProgress}%` }}
-                  />
-                </div>
-                <p className="mt-1 text-xs text-slate-500">Uploading {uploadProgress}%</p>
-              </div>
-            ) : null}
+            {stage ? <UploadProgress stage={stage} /> : null}
           </div>
 
           {error && <p className="teacher-alert teacher-alert--error">{error}</p>}
@@ -202,11 +210,7 @@ export function CreateLessonForm({ levelId, levelNumber, onClose, onSaved }: Pro
               Cancel
             </button>
             <button type="submit" disabled={isSubmitting} className="teacher-button flex-1 disabled:opacity-50">
-              {isSubmitting
-                ? uploadProgress > 0 && uploadProgress < 100
-                  ? `Uploading ${uploadProgress}%`
-                  : "Creating..."
-                : "Create Lesson"}
+              {stage ? uploadStageLabel(stage) : isSubmitting ? "Creating..." : "Create Lesson"}
             </button>
           </div>
         </form>

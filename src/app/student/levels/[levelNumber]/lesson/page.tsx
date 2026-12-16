@@ -78,32 +78,32 @@ export default async function StudentLessonPage({ params }: { params: Promise<Pa
       brightnessMultiplier={brightnessMultiplier}
       darkMode={preferences.dark_mode}
     >
-      <section className="mx-auto max-w-4xl rounded-2xl border border-cyan-400/30 bg-slate-900/70 p-6">
-        <p className="text-sm uppercase tracking-[0.2em] text-cyan-300">Level {levelNumber} {copy.levelLesson}</p>
-        <h1 className="mt-2 text-3xl font-bold text-cyan-100">{copy.levelLesson}</h1>
+      <section className="mx-auto max-w-4xl rounded-2xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-6">
+        <p className="text-sm uppercase tracking-[0.2em] text-[#8a5a1c]">Level {levelNumber} {copy.levelLesson}</p>
+        <h1 className="mt-2 text-3xl font-bold text-[#4b2f12]">{copy.levelLesson}</h1>
 
-        <p className="mt-4 text-cyan-50/90">
+        <p className="mt-4 text-[#5a3d1c]">
           {lessonList.length > 0
             ? `This level has ${lessonList.length} published lesson${lessonList.length === 1 ? "" : "s"}.`
             : "Your teacher will publish lesson content for this level. You can proceed to activities based on teacher instructions."}
         </p>
 
         {lessonList.length === 0 ? (
-          <article className="mt-5 rounded-xl border border-cyan-300/20 bg-slate-800/70 p-4 text-sm text-cyan-50/90">
+          <article className="mt-5 rounded-xl border border-[#b98a4f]/35 bg-[#f6e3b8]/80 p-4 text-sm text-[#5a3d1c]">
             {copy.lessonComingSoon}
           </article>
         ) : (
           <div className="mt-5 space-y-4">
             {lessonList.map((lesson, index) => (
-              <article key={lesson.id} className="rounded-xl border border-cyan-300/20 bg-slate-800/70 p-4">
-                <h2 className="text-lg font-semibold text-cyan-100">
+              <article key={lesson.id} className="rounded-xl border border-[#b98a4f]/35 bg-[#f6e3b8]/80 p-4">
+                <h2 className="text-lg font-semibold text-[#4b2f12]">
                   {index + 1}. {lesson.title}
                 </h2>
-                <p className="mt-2 text-sm text-cyan-50/90">
+                <p className="mt-2 text-sm text-[#5a3d1c]">
                   {lesson.summary ?? "No summary provided yet."}
                 </p>
                 {lesson.content_markdown ? (
-                  <div className="mt-3 text-sm leading-7 text-cyan-50/90 whitespace-pre-wrap">
+                  <div className="mt-3 text-sm leading-7 text-[#5a3d1c] whitespace-pre-wrap">
                     {lesson.content_markdown}
                   </div>
                 ) : null}
@@ -112,7 +112,7 @@ export default async function StudentLessonPage({ params }: { params: Promise<Pa
                     href={lesson.ppt_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-4 inline-flex rounded-lg border border-cyan-300/40 bg-cyan-400/10 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-400/20"
+                    className="mt-4 inline-flex rounded-lg border border-[#b98a4f]/55 bg-[#f6e3b8]/70 px-4 py-2 text-sm font-semibold text-[#4b2f12] transition hover:bg-[#efd29a]/80"
                   >
                     {copy.openPptResource}
                   </a>

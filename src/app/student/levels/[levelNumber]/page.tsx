@@ -1,9 +1,9 @@
 import { notFound, redirect } from "next/navigation";
-import { getCopy } from "@/lib/i18n";
+import { formatCopy, getCopy } from "@/lib/i18n";
 import { getBrightnessMultiplier, getBaseFontSizeClass } from "@/lib/preferences";
 import { getUserPreferencesForServer } from "@/lib/preferences-server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
-import { isLevelAccessible } from "@/lib/progression-rules";
+import { isLevelAccessible, mapMarkerState } from "@/lib/progression-rules";
 import { sanitizeResourceUrl } from "@/lib/activity-config";
 import { LevelPageClient } from "../../components/LevelPageClient";
 
@@ -104,10 +104,18 @@ export default async function StudentLevelEntryPage({ params }: { params: Promis
   const baseFontSizeClass = getBaseFontSizeClass(preferences.font_size);
   const brightnessMultiplier = getBrightnessMultiplier(preferences.brightness_level);
 
+  const markerState = mapMarkerState(levelNumber, progressRow && { ...progressRow, level_number: levelNumber }, null);
+  const statusNote =
+    markerState === "redo"
+      ? { tone: markerState, text: formatCopy(copy.mapLevelRedo, { level: levelNumber }) }
+      : markerState === "awaiting"
+        ? { tone: markerState, text: formatCopy(copy.mapLevelAwaiting, { level: levelNumber }) }
+        : null;
+
   const backgroundStyle = {
     backgroundImage: preferences.dark_mode
-      ? "url('/assets/backgrounds/homepage-darkmode.png')"
-      : "url('/assets/backgrounds/level-background.png')",
+      ? "url('/assets/backgrounds/homepage-darkmode.webp')"
+      : "url('/assets/backgrounds/level-background.webp')",
     filter: `brightness(${brightnessMultiplier})`,
   };
 
@@ -122,6 +130,7 @@ export default async function StudentLevelEntryPage({ params }: { params: Promis
       backgroundStyle={backgroundStyle}
       baseFontSizeClass={baseFontSizeClass}
       announcement={levelRow.announcement}
+      statusNote={statusNote}
     />
   );
 }

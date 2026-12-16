@@ -1,7 +1,8 @@
 'use client'
 
-import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
+import { useToast } from "@/components/teacher/feedback"
+import { Badge, Empty, Notice, PageHeader, Panel, btn, fmtDate, inputClass, labelClass } from "@/components/teacher/ui"
 
 type ReflectionRow = {
   id: string
@@ -22,10 +23,12 @@ type ReflectionRow = {
 }
 
 export default function TeacherReflectionsPage() {
+  const toast = useToast()
   const [reflections, setReflections] = useState<ReflectionRow[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState<"all" | "pending" | "reviewed">("pending")
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({})
   const [savingId, setSavingId] = useState<string | null>(null)
 
@@ -87,6 +90,7 @@ export default function TeacherReflectionsPage() {
 
       setFeedbackDrafts((current) => ({ ...current, [reflectionId]: "" }))
       await fetchReflections()
+      toast("Feedback saved.")
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error")
     } finally {
@@ -94,106 +98,123 @@ export default function TeacherReflectionsPage() {
     }
   }
 
+  const selected = filteredReflections.find((item) => item.id === selectedId) ?? filteredReflections[0] ?? null
+
   return (
-    <section className="space-y-6">
-      <div className="teacher-panel teacher-entrance p-6">
-        <p className="teacher-eyebrow">Reflection Review</p>
-        <h1 className="teacher-title mt-2">Review Student Reflections</h1>
-        <p className="teacher-subtitle mt-2">Read responses, add teacher feedback, and clear the review queue.</p>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Link href="/teacher" className="teacher-button-ghost">
-            Back to Dashboard
-          </Link>
-          <button onClick={() => setFilter("pending")} className="teacher-filter" data-active={filter === "pending"}>
-            Pending ({pendingCount})
-          </button>
-          <button onClick={() => setFilter("reviewed")} className="teacher-filter" data-active={filter === "reviewed"}>
-            Reviewed ({reviewedCount})
-          </button>
-          <button onClick={() => setFilter("all")} className="teacher-filter" data-active={filter === "all"}>
-            All ({reflections.length})
-          </button>
+    <>
+      <PageHeader
+        title="Reflections"
+        description="Read your students' responses, add feedback, and clear the review queue."
+        badges={pendingCount > 0 ? <Badge kind="warn">{pendingCount} to review</Badge> : <Badge kind="ok">All reviewed</Badge>}
+      />
+
+      {error ? (
+        <div className="mb-4">
+          <Notice kind="red">{error}</Notice>
         </div>
+      ) : null}
+
+      <div role="group" aria-label="Filter reflections" className="mb-4 flex flex-wrap gap-2">
+        {(
+          [
+            ["pending", `To review (${pendingCount})`],
+            ["reviewed", `Reviewed (${reviewedCount})`],
+            ["all", `All (${reflections.length})`],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} type="button" onClick={() => setFilter(id)} className="teacher-filter" data-active={filter === id} aria-pressed={filter === id}>
+            {label}
+          </button>
+        ))}
       </div>
 
-      {error && <p className="teacher-alert teacher-alert--error">{error}</p>}
+      {isLoading ? (
+        <div className="h-72 rounded-xl border border-sa-line bg-sa-raised motion-safe:animate-pulse" aria-hidden="true" />
+      ) : filteredReflections.length === 0 ? (
+        <Empty title={filter === "pending" ? "Nothing to review" : "No reflections"}>
+          {filter === "pending"
+            ? "New reflections from your students will appear here."
+            : "Reflections appear after students answer a prompt following an activity."}
+        </Empty>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+          <Panel className="lg:sticky lg:top-20 lg:self-start">
+            <ul aria-label="Reflections" className="-m-2 max-h-[70vh] space-y-1 overflow-y-auto p-1">
+              {filteredReflections.map((item) => {
+                const on = selected?.id === item.id
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(item.id)}
+                      aria-current={on ? "true" : undefined}
+                      className={`w-full rounded-lg px-3 py-2.5 text-left ${on ? "bg-sa-accent/12 ring-1 ring-sa-accent/50" : "hover:bg-sa-hover"}`}
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-sa-ink">{item.student_name}</span>
+                        {item.reviewed_by ? null : <span aria-label="not reviewed" className="size-2 shrink-0 rounded-full bg-sa-warn" />}
+                      </span>
+                      <span className="mt-0.5 line-clamp-2 block text-xs text-sa-muted">{item.response_text}</span>
+                      <span className="mt-1 block text-[11px] text-sa-muted">{fmtDate(item.created_at)}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </Panel>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <article className="teacher-card p-4">
-          <p className="teacher-label">Total</p>
-          <p className="teacher-metric mt-2">{reflections.length}</p>
-          <p className="teacher-helper mt-1">Responses collected</p>
-        </article>
-        <article className="teacher-card p-4">
-          <p className="teacher-label">Pending</p>
-          <p className="teacher-metric mt-2">{pendingCount}</p>
-          <p className="teacher-helper mt-1">Awaiting review</p>
-        </article>
-        <article className="teacher-card p-4">
-          <p className="teacher-label">Reviewed</p>
-          <p className="teacher-metric mt-2">{reviewedCount}</p>
-          <p className="teacher-helper mt-1">Feedback delivered</p>
-        </article>
-      </div>
-
-      <div className="teacher-panel p-5 space-y-4">
-        {isLoading ? (
-          <p className="teacher-helper">Loading reflections...</p>
-        ) : filteredReflections.length === 0 ? (
-          <p className="teacher-helper">No reflections to show for this filter.</p>
-        ) : (
-          filteredReflections.map((item) => (
-            <article key={item.id} className="teacher-row p-4 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-semibold text-slate-900">{item.student_name}</h2>
-                  <p className="text-xs text-slate-500">LRN: {item.student_lrn || "N/A"}</p>
-                  <p className="text-xs text-slate-500">
-                    {item.level_number ? `Level ${item.level_number} - ${item.level_title || ""}` : "General reflection"}
-                    {item.activity_title ? ` - ${item.activity_title}` : ""}
-                  </p>
-                  <p className="text-xs text-slate-400">Submitted {new Date(item.created_at).toLocaleString()}</p>
-                </div>
-                <span
-                  className={`teacher-status ${item.reviewed_by ? "teacher-status--success" : "teacher-status--pending"}`}
-                >
-                  {item.reviewed_by ? "Reviewed" : "Pending"}
-                </span>
-              </div>
-
-              <div className="teacher-panel-soft p-3">
-                <p className="text-sm text-slate-800 whitespace-pre-wrap">{item.response_text}</p>
-              </div>
-
-              <div className="space-y-2">
-                <label className="teacher-label">Teacher Feedback</label>
+          {selected ? (
+            <Panel
+              title={selected.student_name}
+              id="reflection-detail"
+              description={[
+                selected.student_lrn ? `LRN ${selected.student_lrn}` : null,
+                selected.level_number
+                  ? `Level ${selected.level_number}${selected.level_title && selected.level_title !== `Level ${selected.level_number}` ? ` · ${selected.level_title}` : ""}`
+                  : "General reflection",
+                selected.activity_title,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              actions={selected.reviewed_by ? <Badge kind="ok">Reviewed</Badge> : <Badge kind="warn">To review</Badge>}
+            >
+              <p className="text-xs font-semibold tracking-wide text-sa-muted uppercase">Prompt</p>
+              <p className="mt-1 text-sm text-sa-ink">{selected.prompt_text}</p>
+              <p className="mt-4 text-xs font-semibold tracking-wide text-sa-muted uppercase">Response · {fmtDate(selected.created_at)}</p>
+              <blockquote className="mt-1 rounded-lg border-l-4 border-sa-accent bg-sa-bg px-4 py-3 text-sm whitespace-pre-wrap text-sa-ink">
+                {selected.response_text}
+              </blockquote>
+              <form
+                className="mt-5 space-y-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void saveFeedback(selected.id)
+                }}
+              >
+                <label htmlFor="feedback" className={labelClass}>
+                  Your feedback
+                </label>
                 <textarea
-                  value={feedbackDrafts[item.id] ?? item.teacher_feedback ?? ""}
-                  onChange={(e) => setFeedbackDrafts((current) => ({ ...current, [item.id]: e.target.value }))}
-                  placeholder="Add coaching, praise, or next-step guidance..."
-                  className="teacher-textarea"
-                  rows={3}
+                  id="feedback"
+                  value={feedbackDrafts[selected.id] ?? selected.teacher_feedback ?? ""}
+                  onChange={(event) => setFeedbackDrafts((current) => ({ ...current, [selected.id]: event.target.value }))}
+                  placeholder="Praise, coaching or a next step…"
+                  className={inputClass}
+                  rows={4}
                 />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-slate-500">
-                  {item.reviewed_by
-                    ? `Reviewed on ${item.reviewed_at ? new Date(item.reviewed_at).toLocaleString() : "unknown date"}`
-                    : "Not reviewed yet"}
-                </p>
-                <button
-                  onClick={() => saveFeedback(item.id)}
-                  disabled={savingId === item.id}
-                  className="teacher-button"
-                >
-                  {savingId === item.id ? "Saving..." : item.reviewed_by ? "Update Feedback" : "Mark Reviewed"}
-                </button>
-              </div>
-            </article>
-          ))
-        )}
-      </div>
-    </section>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-sa-muted">
+                    {selected.reviewed_by ? `Reviewed ${fmtDate(selected.reviewed_at)}` : "Not reviewed yet"}
+                  </p>
+                  <button type="submit" disabled={savingId === selected.id} className={btn.primary}>
+                    {savingId === selected.id ? "Saving…" : selected.reviewed_by ? "Update feedback" : "Mark reviewed"}
+                  </button>
+                </div>
+              </form>
+            </Panel>
+          ) : null}
+        </div>
+      )}
+    </>
   )
 }

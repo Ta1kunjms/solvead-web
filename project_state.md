@@ -34,6 +34,42 @@ All six phases are implemented, committed and **live on https://solvead.vercel.a
 5. Optional: add `SUPABASE_SERVICE_ROLE_KEY` (and `TEACHER_SIGNUP_CODE` if wanted) to the Vercel **Preview** environment.
 6. Optional: `supabase db pull` with the CLI to capture live-only objects such as `rls_auto_enable`.
 
+### UI redesign (deployed 2026-12-16)
+- **Teacher portal** (Taikun-style layout, SolveAd amber/wood tokens `--color-sa-*`, light only):
+  - Sidebar from tablet width up (icon rail at 768–1023px), slide-in drawer on phones, breadcrumbs, notification bell, account menu.
+  - Pages:
+    - **Overview** and **Approvals** (approve / redo / approve all).
+    - **Classes**: list, "New class", and a class page with Roster / Settings tabs. Before this there was no way to create a class.
+    - **Students**: search, class and status filters, and a side panel with the 15-level timeline, pending approvals, attempts and submissions, and account deletion.
+    - **Levels & activities**: level picker plus Activities / Lessons / Level details tabs.
+    - **Reflections**: inbox with list and detail.
+    - **Leaderboard**.
+  - Toasts and in-app confirm dialogs; loading and error screens; old `teacher-*` classes re-skinned.
+  - `/teacher/student-management/<id>` redirects to `/teacher/classes/<id>`.
+- **Student**:
+  - Map: each level is only its PNG (color = unlocked, grey = locked); the clickable area is just the artwork, so neighbors never steal a tap. Stars, points and **daily streak** sit in the lower right. Music, Sounds, Menu and Rankings are icons only (accessible names kept). Tapping a locked level shows a short message. Awaiting / redo is shown as a note at the top of the level page (English + Filipino).
+  - Phones: controls are no longer inside a zoomed layer; sizes come from the `phone` CSS variant in `globals.css` (width < 640px or height <= 500px). Level positions and icon size live in `src/app/components/map/level-layout.ts`.
+  - Portrait: sign-in works in portrait; the map offers "Play in portrait", a full-height map that scrolls sideways and starts at the next level, with controls pinned to the screen.
+  - Lesson, activity, rewards (now with a streak card) and reflection screens use the parchment style.
+  - Backgrounds converted to WebP; Filipino for all new text.
+- **Code**: `page.tsx` 2,076 → 1,596 lines. Screens live in `src/app/components/home/` (`OnboardingScreens`, `SettingsPanel`, `types`) and `src/app/components/map/` (`MapLevelMarker`, `MapHud`, `HomeModals`).
+- **Checks**:
+  - 108 unit tests; lint, type-check and production build pass.
+  - Playwright: 41 passing (preview pages with stubbed data, axe WCAG A/AA, keyboard, dialogs; `e2e/home-map.spec.ts` runs the real Home page with a made-up student and stubbed data on 7 screen sizes and checks that all 15 levels open the right one).
+  - Known: `useResponsiveScale` reads the window during the first render, so reloading a level, lesson or activity page on a phone causes a hydration mismatch (zoom not applied until you navigate).
+  - 5 sign-in tests (`e2e/teacher-authenticated-flows.spec.ts`, `e2e/student-authenticated-flows.spec.ts`) are written but skipped until `TEACHER_E2E_EMAIL` / `TEACHER_E2E_PASSWORD` and `STUDENT_E2E_LOGIN` / `STUDENT_E2E_PASSWORD` are set. They are read-only.
+- **File compression** (deployed 2026-12-16):
+  - Lesson files are compressed **in the teacher's browser** (web worker, `src/lib/compression/`) before upload; the original is never sent. PPTX, DOCX, XLSX and PDF: only the pictures are made smaller. Old PPT/DOC/XLS are refused with "Save As" advice. Videos, print-color (CMYK) pictures and ZIP/H5P/Lumi files are not compressed.
+  - Limits live in `src/lib/upload-limits.ts`: lesson files 25 MB after compression (checked again on the server), student files and photos 4 MB after compression (Vercel refuses requests above 4.5 MB).
+  - Each upload gets a new file name; the replaced file is deleted after the new one is saved. Deleting a lesson, or linking it to another website, deletes its stored file.
+  - Tests: `__tests__/lib/compression.test.ts`, `__tests__/api/teacher-lesson-resource.test.ts`, `e2e/lesson-upload.spec.ts`. Not yet tested: a real upload to Supabase.
+- **Still requires the owner**:
+  - Run `supabase/migrations/20261217_lesson_file_limit.sql` (storage limit 200 MB to 25 MB).
+  - Run the sign-in tests with test accounts.
+  - Turn on leaked-password protection (Supabase dashboard).
+  - Optional: rotate the service-role key.
+  - `supabase db pull` to capture `rls_auto_enable` (needs the CLI and database credentials).
+
 ### Finding → status
 | ID | Status | Where |
 |---|---|---|

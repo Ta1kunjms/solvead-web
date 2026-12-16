@@ -1,5 +1,7 @@
+import { MAX_STUDENT_UPLOAD_BYTES } from "@/lib/upload-limits";
+
 export const SCREENSHOT_BUCKET = "activity-screenshots";
-export const MAX_SCREENSHOT_SIZE_BYTES = 8 * 1024 * 1024;
+export const MAX_SCREENSHOT_SIZE_BYTES = MAX_STUDENT_UPLOAD_BYTES;
 export const SCREENSHOT_ACCEPT = "image/jpeg,image/png,image/webp";
 
 const ALLOWED_SCREENSHOT_MIME_TYPES = new Map([
@@ -76,7 +78,7 @@ export const validateScreenshotFile = async (file: File | null | undefined): Pro
   }
 
   if (file.size > MAX_SCREENSHOT_SIZE_BYTES) {
-    return { error: "Screenshot must be 8MB or smaller" };
+    return { error: "Screenshot must be 4MB or smaller" };
   }
 
   if (file.type && !ALLOWED_SCREENSHOT_MIME_TYPES.has(file.type)) {

@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { HtmlActivityFrame } from "@/app/components/HtmlActivityFrame"
+import { useConfirm, useToast } from "@/components/teacher/feedback"
 
 type Activity = {
   id: string
@@ -27,6 +28,8 @@ type Props = {
 
 export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props) {
   const router = useRouter()
+  const toast = useToast()
+  const confirm = useConfirm()
   const [form, setForm] = useState({
     title: activity.title,
     instructions: activity.instructions ?? "",
@@ -63,6 +66,7 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
         return
       }
 
+      toast("Activity saved.")
       router.refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error")
@@ -72,7 +76,13 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
   }
 
   const deleteActivity = async () => {
-    if (!window.confirm("Delete this activity and all its items? This cannot be undone.")) {
+    const ok = await confirm({
+      title: "Delete this activity?",
+      message: "Its questions, uploaded content and student attempts will be deleted. This cannot be undone.",
+      confirmLabel: "Delete activity",
+      danger: true,
+    })
+    if (!ok) {
       return
     }
 
@@ -90,7 +100,8 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
         return
       }
 
-      router.push("/teacher/content")
+      toast("Activity deleted.")
+      router.push(`/teacher/content?level=${levelNumber}&tab=activities`)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error")
     } finally {
@@ -176,6 +187,7 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
 
       const confirmData = await confirmResponse.json()
       setHtmlUrl(confirmData.htmlUrl || null)
+      toast("Activity content uploaded.")
       setHtmlFile(null)
       setUploadProgress(0)
     } catch (err) {
@@ -190,7 +202,13 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
       return
     }
 
-    if (!window.confirm("Remove the uploaded HTML file for this activity?")) {
+    const ok = await confirm({
+      title: "Remove the uploaded content?",
+      message: "Students will no longer be able to play this activity until you upload new content.",
+      confirmLabel: "Remove content",
+      danger: true,
+    })
+    if (!ok) {
       return
     }
 
@@ -208,6 +226,7 @@ export function ActivityEditorPanel({ activity, levelNumber, levelTitle }: Props
 
       setHtmlUrl(null)
       setHtmlFile(null)
+      toast("Activity content removed.")
     } catch (err) {
       setHtmlUploadError(err instanceof Error ? err.message : "Unknown error")
     } finally {

@@ -1,3 +1,6 @@
+import { compressFile, type CompressedFile } from "@/lib/compression/client";
+import { formatFileSize, lessonFileTypeError, MAX_LESSON_FILE_BYTES } from "@/lib/upload-limits";
+
 export type ResourceUploadProgress = (percent: number) => void;
 
 export type SignedUrlResponse = {
@@ -57,7 +60,6 @@ export async function uploadToSignedUrl({
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", signedUrl);
     xhr.setRequestHeader("Content-Type", contentType);
-    xhr.setRequestHeader("x-upsert", "true");
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0 && onProgress) {
         onProgress(Math.round((event.loaded / event.total) * 100));
@@ -111,16 +113,33 @@ export type ResourceUploadResult = {
   ppt_url: string;
 };
 
+/**
+ * Checks the file type and compresses the file on the teacher's computer. Only the result
+ * is ever uploaded; the original is never sent.
+ */
+export async function prepareLessonFile(file: File, onProgress?: ResourceUploadProgress): Promise<CompressedFile> {
+  const typeError = lessonFileTypeError(file.name);
+  if (typeError) throw new ResourceUploadError(typeError);
+  return compressFile(file, { maxBytes: MAX_LESSON_FILE_BYTES, onProgress });
+}
+
+/** "Lesson file saved: 48.0 MB compressed to 9.1 MB." */
+export function describeSavedFile({ file, originalSize }: CompressedFile): string {
+  return file.size < originalSize
+    ? `Lesson file saved: ${formatFileSize(originalSize)} compressed to ${formatFileSize(file.size)}.`
+    : `Lesson file saved (${formatFileSize(file.size)}).`;
+}
+
 export async function uploadLessonResource(params: {
   lessonId: string;
-  file: File;
+  prepared: CompressedFile;
   onProgress?: ResourceUploadProgress;
 }): Promise<ResourceUploadResult> {
-  const { lessonId, file, onProgress } = params;
+  const { lessonId, prepared, onProgress } = params;
   const { path, url } = await uploadToSignedUrl({
-    signUrl: `/api/teacher/lessons/${lessonId}/resource/upload-url?name=${encodeURIComponent(file.name)}`,
+    signUrl: `/api/teacher/lessons/${lessonId}/resource/upload-url?name=${encodeURIComponent(prepared.file.name)}`,
     finalizeUrl: `/api/teacher/lessons/${lessonId}/resource`,
-    file,
+    file: prepared.file,
     onProgress,
   });
   return { path, ppt_url: url };

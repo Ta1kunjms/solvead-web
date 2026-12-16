@@ -21,9 +21,15 @@ export function LessonPageClient({
 
   return (
     <main
-      className={`min-h-screen px-6 py-10 text-white ${baseFontSizeClass}`}
+      className={`min-h-screen px-6 py-10 text-[#3f2a12] ${baseFontSizeClass}`}
       style={{
-        backgroundColor: darkMode ? "#020617" : "#0f172a",
+        backgroundColor: "#d9a55d",
+        backgroundImage: darkMode
+          ? "url('/assets/backgrounds/homepage-darkmode.webp')"
+          : "url('/assets/backgrounds/level-background.webp')",
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+        backgroundAttachment: "fixed",
         filter: `brightness(${brightnessMultiplier})`,
       }}
     >

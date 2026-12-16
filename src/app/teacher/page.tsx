@@ -1,13 +1,12 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
+import { CheckCircle2, Clock, MessageSquareText, Users } from "lucide-react";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
+import { daysAgoIso, loadPendingApprovals } from "@/lib/server/teacher-data";
+import { ApprovalQueue } from "@/components/teacher/ApprovalQueue";
+import { Badge, ButtonLink, Empty, PageHeader, Panel, StatCard, fmtDate } from "@/components/teacher/ui";
 import { LevelsCompletedGraph } from "./components/LevelsCompletedGraph";
 import { LeaderboardWidget } from "./components/LeaderboardWidget";
-
-type TeacherProfile = {
-  first_name: string;
-  last_name: string;
-};
 
 type ClassSummary = {
   class_id: string;
@@ -18,187 +17,133 @@ type ClassSummary = {
   last_progress_at: string | null;
 };
 
-type ReflectionQueueItem = {
-  id: string;
-  reviewed_by: string | null;
-};
-
-type StudentDirectoryEntry = {
-  student_id: string;
-  first_name: string;
-  last_name: string;
-  lrn: string | null;
-  profile_icon: string | null;
-  onboarding_complete: boolean;
-  created_at: string;
-};
-
 export default async function TeacherDashboardPage() {
   const supabase = await getSupabaseServerClient();
-
-  if (!supabase) {
-    redirect("/");
-  }
+  if (!supabase) redirect("/");
 
   const {
     data: { user },
   } = await supabase.auth.getUser();
+  if (!user) redirect("/");
 
-  if (!user) {
-    redirect("/");
-  }
+  const weekAgo = daysAgoIso(7);
 
-  const [
-    { data: roleRecord },
-    { data: teacherProfile },
-    { data: classSummaries },
-    { data: reflectionQueue },
-    { data: studentDirectory, error: studentDirectoryError },
-  ] = await Promise.all([
-    supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle(),
-    supabase
-      .from("teacher_profiles")
-      .select("first_name, last_name")
-      .eq("user_id", user.id)
-      .maybeSingle(),
-    supabase
-      .from("teacher_class_progress_summary")
-      .select("class_id, class_name, section, student_count, average_best_score, last_progress_at"),
-    supabase.from("teacher_reflection_queue").select("id, reviewed_by"),
-    supabase.rpc("teacher_visible_students"),
-  ]);
+  const [{ data: roleRecord }, { data: profile }, { data: classSummaries }, { data: reflectionQueue }, { data: directory }, completedThisWeek, pending] =
+    await Promise.all([
+      supabase.from("app_user_roles").select("role").eq("user_id", user.id).maybeSingle(),
+      supabase.from("teacher_profiles").select("first_name, last_name").eq("user_id", user.id).maybeSingle(),
+      supabase
+        .from("teacher_class_progress_summary")
+        .select("class_id, class_name, section, student_count, average_best_score, last_progress_at")
+        .eq("teacher_id", user.id),
+      supabase.from("teacher_reflection_queue").select("id, reviewed_by"),
+      supabase.rpc("teacher_visible_students"),
+      // RLS limits level_progress to the teacher's own students.
+      supabase.from("level_progress").select("user_id", { count: "exact", head: true }).eq("completed", true).gte("updated_at", weekAgo),
+      loadPendingApprovals(supabase),
+    ]);
 
-  if (roleRecord?.role !== "teacher") {
-    redirect("/student");
-  }
+  if (roleRecord?.role !== "teacher") redirect("/");
 
-  const profile = teacherProfile as TeacherProfile | null;
   const classes = (classSummaries ?? []) as ClassSummary[];
-  const classItemsForGraph = classes.map((c) => ({ id: c.class_id, name: c.class_name }));
-  const queue = (reflectionQueue ?? []) as ReflectionQueueItem[];
-  const students = ((studentDirectory ?? []) as StudentDirectoryEntry[]).filter(Boolean);
-  const studentDirectoryErrorMessage = studentDirectoryError
-    ? `Unable to load student directory: ${studentDirectoryError.message || "Unknown error"}.`
-    : null;
-  const unreadReflections = queue.filter((item) => item.reviewed_by === null).length;
-  const totalStudents = students.length;
+  const students = ((directory ?? []) as Array<{ student_id: string }>).filter(Boolean);
+  const unreviewed = ((reflectionQueue ?? []) as Array<{ reviewed_by: string | null }>).filter((item) => item.reviewed_by === null).length;
+  const firstName = (profile?.first_name ?? "").trim();
+  const scored = classes.filter((row) => Number(row.average_best_score) > 0);
+  const averageScore = scored.length > 0 ? Math.round(scored.reduce((sum, row) => sum + Number(row.average_best_score), 0) / scored.length) : null;
 
   return (
-    <section className="space-y-6">
-      <div className="teacher-panel teacher-entrance p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="teacher-eyebrow">Teacher Dashboard</p>
-            <h1 className="teacher-title mt-2">
-              Welcome, {profile ? `${profile.first_name} ${profile.last_name}` : "Teacher"}
-            </h1>
-            <p className="teacher-subtitle mt-2">
-              Monitor class progress, review reflections, and manage lesson and activity delivery.
-            </p>
-          </div>
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Link href="/teacher/student-management" className="teacher-button">
-            Student Management
-          </Link>
-          <Link href="/teacher/content" className="teacher-button-secondary">
-            Content Studio
-          </Link>
-          <Link href="/teacher/reflections" className="teacher-button-ghost">
-            Review Reflections
-          </Link>
-        </div>
+    <>
+      <PageHeader
+        title={firstName ? `Welcome, ${firstName}` : "Overview"}
+        description="What needs you today, and how your classes are doing."
+        badges={
+          pending.length > 0 ? <Badge kind="warn">{pending.length} awaiting approval</Badge> : <Badge kind="ok">All caught up</Badge>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+        <StatCard
+          label="Students"
+          value={students.length}
+          note={`in ${classes.length} class${classes.length === 1 ? "" : "es"}`}
+          href="/teacher/student-management"
+          icon={<Users className="size-[18px]" />}
+        />
+        <StatCard
+          label="Awaiting approval"
+          value={pending.length}
+          note="completed levels"
+          href="/teacher/approvals"
+          icon={<Clock className="size-[18px]" />}
+        />
+        <StatCard
+          label="Completed this week"
+          value={completedThisWeek.count ?? 0}
+          note="levels, last 7 days"
+          icon={<CheckCircle2 className="size-[18px]" />}
+        />
+        <StatCard
+          label="Reflections to review"
+          value={unreviewed}
+          note={averageScore !== null ? `class average ${averageScore}%` : "no scores yet"}
+          href="/teacher/reflections"
+          icon={<MessageSquareText className="size-[18px]" />}
+        />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
-        <div className="space-y-6 min-w-0">
-          <div className="grid gap-4 md:grid-cols-3">
-            <article className="teacher-card p-4 teacher-stagger" style={{ animationDelay: "0.05s" }}>
-              <p className="teacher-label">Classes</p>
-              <p className="teacher-metric mt-2">{classes.length}</p>
-              <p className="teacher-helper mt-1">Active sections and groups</p>
-            </article>
-            <article className="teacher-card p-4 teacher-stagger" style={{ animationDelay: "0.1s" }}>
-              <p className="teacher-label">Total Students</p>
-              <p className="teacher-metric mt-2">{totalStudents}</p>
-              <p className="teacher-helper mt-1">Signed-in learners</p>
-            </article>
-            <article className="teacher-card p-4 teacher-stagger" style={{ animationDelay: "0.15s" }}>
-              <p className="teacher-label">Reflection Queue</p>
-              <p className="teacher-metric mt-2">{unreadReflections}</p>
-              <p className="teacher-helper mt-1">Awaiting teacher feedback</p>
-            </article>
-          </div>
+      <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
+        <div className="min-w-0 space-y-6">
+          <Panel
+            title="Awaiting your approval"
+            id="overview-approvals"
+            description="Students who finished a level."
+            actions={pending.length > 0 ? <ButtonLink href="/teacher/approvals" kind="small">Open queue</ButtonLink> : undefined}
+          >
+            <ApprovalQueue items={pending} compact />
+          </Panel>
 
-          <div className="teacher-panel p-5">
-            <LevelsCompletedGraph initialClasses={classItemsForGraph} />
-          </div>
+          <LevelsCompletedGraph initialClasses={classes.map((row) => ({ id: row.class_id, name: row.class_name }))} />
+        </div>
 
-          <div className="teacher-panel p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-slate-900">Student Management Snapshot</h2>
-              <Link href="/teacher/student-management" className="teacher-button-ghost">
-                View all
-              </Link>
-            </div>
-            <div className="mt-3 space-y-3">
-              {classes.length === 0 ? (
-                <p className="teacher-helper">No classes found yet. Create your first class to begin monitoring.</p>
-              ) : (
-                classes.map((row) => (
-                  <article key={row.class_id} className="teacher-row p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-base font-semibold text-slate-900">
+        <div className="min-w-0 space-y-6">
+          <Panel
+            title="Your classes"
+            id="overview-classes"
+            actions={<ButtonLink href="/teacher/classes" kind="small">Manage</ButtonLink>}
+          >
+            {classes.length === 0 ? (
+              <Empty title="No classes yet" action={<ButtonLink href="/teacher/classes" kind="primary">Create a class</ButtonLink>}>
+                Create a class, then add students by their LRN.
+              </Empty>
+            ) : (
+              <ul className="divide-y divide-sa-line">
+                {classes.map((row) => (
+                  <li key={row.class_id}>
+                    <Link
+                      href={`/teacher/classes/${row.class_id}`}
+                      className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-3 hover:bg-sa-hover"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-semibold text-sa-ink">
                           {row.class_name}
-                          {row.section ? ` - ${row.section}` : ""}
-                        </h3>
-                        <p className="teacher-helper mt-1">Average score: {Number(row.average_best_score).toFixed(2)}%</p>
-                        <p className="mt-1 text-xs text-slate-500">
-                          Last progress update: {row.last_progress_at ? new Date(row.last_progress_at).toLocaleString() : "No updates yet"}
-                        </p>
-                      </div>
-                      <span className="teacher-chip">{row.student_count} students</span>
-                    </div>
-                  </article>
-                ))
-              )}
-            </div>
-          </div>
+                          {row.section ? ` · ${row.section}` : ""}
+                        </span>
+                        <span className="block text-xs text-sa-muted">
+                          {row.last_progress_at ? `Last activity ${fmtDate(row.last_progress_at)}` : "No activity yet"}
+                        </span>
+                      </span>
+                      <Badge>{row.student_count} students</Badge>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
 
-          <div className="teacher-panel p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-slate-900">All Students</h2>
-              <span className="teacher-chip">{totalStudents} students</span>
-            </div>
-            <div className="mt-3 space-y-2 max-h-96 overflow-y-auto pr-1">
-              {studentDirectoryErrorMessage ? (
-                <p className="teacher-alert teacher-alert--error">{studentDirectoryErrorMessage}</p>
-              ) : students.length === 0 ? (
-                <p className="teacher-helper">No students yet. Students appear after signing in.</p>
-              ) : (
-                students.map((student) => (
-                  <article key={student.student_id} className="teacher-row p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-base font-semibold text-slate-900">
-                          {student.first_name} {student.last_name}
-                        </h3>
-                        <p className="text-xs text-slate-500">LRN: {student.lrn || "N/A"}</p>
-                      </div>
-                      <span className="teacher-chip">{student.onboarding_complete ? "Onboarded" : "Pending"}</span>
-                    </div>
-                  </article>
-                ))
-              )}
-            </div>
-          </div>
+          <LeaderboardWidget limit={5} title="Top students" />
         </div>
-
-        <aside className="lg:sticky lg:top-6 lg:self-start">
-          <LeaderboardWidget />
-        </aside>
       </div>
-    </section>
+    </>
   );
 }

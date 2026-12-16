@@ -172,3 +172,66 @@ export function abbreviateName(firstName: string | null | undefined, lastName: s
   const lastInitial = (lastName ?? "").trim().charAt(0);
   return lastInitial ? `${first} ${lastInitial.toUpperCase()}.` : first;
 }
+
+// ---------------------------------------------------------------------------
+// Home map
+// ---------------------------------------------------------------------------
+
+export type MapMarkerState = "locked" | "open" | "next" | "awaiting" | "redo" | "done";
+
+/** The lowest playable level that is not completed yet (null when everything is done). */
+export function findNextLevel(progress: Map<number, LevelProgressRow> | LevelProgressRow[]): number | null {
+  const get = (level: number) =>
+    progress instanceof Map ? progress.get(level) : progress.find((row) => row.level_number === level);
+  for (let level = 1; level <= MAX_LEVEL; level += 1) {
+    const row = get(level);
+    if (!isLevelAccessible(level, row)) continue;
+    if (row?.completed && row.approval_status !== "denied") continue;
+    return level;
+  }
+  return null;
+}
+
+export function mapMarkerState(level: number, row: LevelProgressRow | null | undefined, nextLevel: number | null): MapMarkerState {
+  if (!isLevelAccessible(level, row)) return "locked";
+  if (row?.approval_status === "denied") return "redo";
+  if (row?.completed && row.approval_status === "pending") return "awaiting";
+  if (row?.completed && row.approval_status === "approved") return "done";
+  return level === nextLevel ? "next" : "open";
+}
+
+// ---------------------------------------------------------------------------
+// Streaks
+// ---------------------------------------------------------------------------
+
+/** Calendar day (YYYY-MM-DD) in the Philippines for a timestamp. */
+export function manilaDay(value: string | number | Date): string | null {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+/**
+ * Consecutive days (Asia/Manila) with at least one submitted activity, ending today,
+ * or ending yesterday (a streak stays alive until the end of the next day).
+ */
+export function computeStreak(submittedAt: Array<string | null | undefined>, now: Date = new Date()): number {
+  const days = new Set(submittedAt.map((value) => (value ? manilaDay(value) : null)).filter((day): day is string => Boolean(day)));
+  if (days.size === 0) return 0;
+
+  const dayBefore = (day: string) => {
+    const [y, m, d] = day.split("-").map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d));
+    date.setUTCDate(date.getUTCDate() - 1);
+    return date.toISOString().slice(0, 10);
+  };
+
+  const today = manilaDay(now) as string;
+  let cursor = days.has(today) ? today : dayBefore(today);
+  let streak = 0;
+  while (days.has(cursor)) {
+    streak += 1;
+    cursor = dayBefore(cursor);
+  }
+  return streak;
+}

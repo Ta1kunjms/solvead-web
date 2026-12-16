@@ -1,84 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isUuid, requireTeacher } from "@/lib/server/auth";
+import { isUuid, jsonError, requireTeacher } from "@/lib/server/auth";
+import { newLessonFilePath } from "@/lib/server/lesson-storage";
+import { getFileExtension, LESSON_RESOURCE_BUCKET, lessonFileTypeError } from "@/lib/upload-limits";
 
-type Params = {
-  lessonId: string;
-};
+type Params = { lessonId: string };
 
-const RESOURCE_BUCKET = "lesson-resources";
-const ALLOWED_EXTENSIONS = new Set([
-  ".ppt",
-  ".pptx",
-  ".pdf",
-  ".doc",
-  ".docx",
-  ".xls",
-  ".xlsx",
-  ".csv",
-  ".zip",
-  ".h5p",
-  ".lumi",
-]);
-
-function getExtension(fileName: string) {
-  const index = fileName.lastIndexOf(".");
-  if (index === -1) {
-    return "";
-  }
-  return fileName.slice(index).toLowerCase();
-}
-
+/** Gives the browser a one-time link to upload a compressed lesson file straight to storage. */
 export async function GET(request: NextRequest, { params }: { params: Promise<Params> }) {
-  const { lessonId } = await params;
-
   const auth = await requireTeacher();
   if (!auth.ok) return auth.response;
   const { supabase, admin } = auth;
-  if (!isUuid(lessonId)) {
-    return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
-  }
+  const { lessonId } = await params;
+  if (!isUuid(lessonId)) return jsonError("Lesson not found", 404);
 
   const fileName = request.nextUrl.searchParams.get("name")?.trim() ?? "";
-  if (!fileName) {
-    return NextResponse.json({ error: "Missing 'name' query parameter" }, { status: 400 });
-  }
+  if (!fileName) return jsonError("Missing 'name' query parameter", 400);
+  const typeError = lessonFileTypeError(fileName);
+  if (typeError) return jsonError(typeError, 400);
 
-  const extension = getExtension(fileName);
-  if (!ALLOWED_EXTENSIONS.has(extension)) {
-    return NextResponse.json({ error: "Unsupported file type" }, { status: 400 });
-  }
-
-  const { data: lesson } = await supabase
-    .from("lessons")
-    .select("id")
-    .eq("id", lessonId)
-    .maybeSingle();
-
-  if (!lesson) {
-    return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
-  }
-
-
-  const path = `lessons/${lessonId}/resource${extension}`;
+  const { data: lesson } = await supabase.from("lessons").select("id").eq("id", lessonId).maybeSingle();
+  if (!lesson) return jsonError("Lesson not found", 404);
 
   const { data, error } = await admin.storage
-    .from(RESOURCE_BUCKET)
-    .createSignedUploadUrl(path, { upsert: true });
+    .from(LESSON_RESOURCE_BUCKET)
+    .createSignedUploadUrl(newLessonFilePath(lessonId, getFileExtension(fileName)));
+  if (error || !data) return jsonError(error?.message ?? "Failed to create signed upload URL", 500);
 
-  if (error || !data) {
-    return NextResponse.json(
-      { error: error?.message ?? "Failed to create signed upload URL" },
-      { status: 500 },
-    );
-  }
-
-  return NextResponse.json(
-    {
-      bucket: RESOURCE_BUCKET,
-      path: data.path,
-      token: data.token,
-      signedUrl: data.signedUrl,
-    },
-    { status: 200 },
-  );
+  return NextResponse.json({ path: data.path, token: data.token, signedUrl: data.signedUrl });
 }

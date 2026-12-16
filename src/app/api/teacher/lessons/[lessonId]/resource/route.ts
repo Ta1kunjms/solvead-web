@@ -1,147 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseServerClient } from "@/lib/supabase/server";
-import { isUuid, requireTeacher } from "@/lib/server/auth";
+import { isUuid, jsonError, requireTeacher } from "@/lib/server/auth";
+import { getLessonFileSize, isLessonFilePath, removeLessonFiles } from "@/lib/server/lesson-storage";
+import { formatFileSize, LESSON_RESOURCE_BUCKET, lessonFileTypeError, MAX_LESSON_FILE_BYTES } from "@/lib/upload-limits";
 
-type Params = {
-  lessonId: string;
-};
+type Params = { lessonId: string };
 
-const RESOURCE_BUCKET = "lesson-resources";
-const ALLOWED_EXTENSIONS = new Set([
-  ".ppt",
-  ".pptx",
-  ".pdf",
-  ".doc",
-  ".docx",
-  ".xls",
-  ".xlsx",
-  ".csv",
-  ".zip",
-  ".h5p",
-  ".lumi",
-]);
-
-function getExtension(fileName: string) {
-  const index = fileName.lastIndexOf(".");
-  if (index === -1) {
-    return "";
-  }
-  return fileName.slice(index).toLowerCase();
-}
-
-function expectedResourcePath(lessonId: string) {
-  return `lessons/${lessonId}/resource`;
-}
-
-
-async function verifyLessonAccess(
-  supabase: NonNullable<Awaited<ReturnType<typeof getSupabaseServerClient>>>,
-  lessonId: string,
-) {
-  if (!isUuid(lessonId)) return false;
-  const { data: lesson } = await supabase
-    .from("lessons")
-    .select("id")
-    .eq("id", lessonId)
-    .maybeSingle();
-
-  return Boolean(lesson);
-}
-
-export async function POST(request: NextRequest, { params }: { params: Promise<Params> }) {
+async function loadLesson(params: Promise<Params>) {
   const auth = await requireTeacher();
-  if (!auth.ok) return auth.response;
-
-  const { supabase } = auth;
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
-  }
-
+  if (!auth.ok) return { ok: false as const, response: auth.response };
   const { lessonId } = await params;
+  if (!isUuid(lessonId)) return { ok: false as const, response: jsonError("Lesson not found", 404) };
+  const { data: lesson } = await auth.supabase.from("lessons").select("id").eq("id", lessonId).maybeSingle();
+  if (!lesson) return { ok: false as const, response: jsonError("Lesson not found", 404) };
+  return { ok: true as const, supabase: auth.supabase, admin: auth.admin, lessonId };
+}
 
-  if (!(await verifyLessonAccess(supabase, lessonId))) {
-    return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
+/** Links an uploaded file to its lesson, then deletes the file it replaces. */
+export async function POST(request: NextRequest, { params }: { params: Promise<Params> }) {
+  const context = await loadLesson(params);
+  if (!context.ok) return context.response;
+  const { supabase, admin, lessonId } = context;
+
+  const payload = (await request.json().catch(() => null)) as { path?: unknown } | null;
+  const path = typeof payload?.path === "string" ? payload.path.trim() : "";
+  if (!isLessonFilePath(lessonId, path)) return jsonError("Resource path does not match this lesson", 400);
+
+  const typeError = lessonFileTypeError(path);
+  if (typeError) return jsonError(typeError, 400);
+
+  // The browser compresses the file; check the real stored size here as well.
+  const size = await getLessonFileSize(admin, path);
+  if (size === null) return jsonError("The uploaded file was not found. Please upload it again.", 400);
+  if (size > MAX_LESSON_FILE_BYTES) {
+    await admin.storage.from(LESSON_RESOURCE_BUCKET).remove([path]);
+    return jsonError(`The file is ${formatFileSize(size)}. The limit is ${formatFileSize(MAX_LESSON_FILE_BYTES)}.`, 400);
   }
 
-  let payload: { path?: unknown } = {};
-  try {
-    payload = (await request.json()) as { path?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  const { data } = admin.storage.from(LESSON_RESOURCE_BUCKET).getPublicUrl(path);
+  const { error } = await supabase.from("lessons").update({ ppt_url: data.publicUrl }).eq("id", lessonId);
+  if (error) {
+    await admin.storage.from(LESSON_RESOURCE_BUCKET).remove([path]);
+    return jsonError(error.message, 500);
   }
 
-  const path = typeof payload.path === "string" ? payload.path.trim() : "";
-  if (!path) {
-    return NextResponse.json({ error: "Resource path is required" }, { status: 400 });
-  }
-
-  const expectedPrefix = expectedResourcePath(lessonId);
-  if (!path.startsWith(`${expectedPrefix}.`)) {
-    return NextResponse.json({ error: "Resource path does not match this lesson" }, { status: 400 });
-  }
-
-  const extension = getExtension(path);
-  if (!ALLOWED_EXTENSIONS.has(extension)) {
-    return NextResponse.json({ error: "Unsupported file type" }, { status: 400 });
-  }
-
-  const { data: publicUrlData } = supabase.storage.from(RESOURCE_BUCKET).getPublicUrl(path);
-  // Same path on re-upload: add a version param so browsers/CDN fetch the new file.
-  const resourceUrl = `${publicUrlData.publicUrl}?v=${Date.now()}`;
-
-  const { error: updateError } = await supabase
-    .from("lessons")
-    .update({ ppt_url: resourceUrl })
-    .eq("id", lessonId);
-
-  if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 });
-  }
-
-  return NextResponse.json({ ppt_url: resourceUrl, path }, { status: 200 });
+  await removeLessonFiles(admin, lessonId, path);
+  return NextResponse.json({ ppt_url: data.publicUrl, path, size });
 }
 
 export async function DELETE(_request: NextRequest, { params }: { params: Promise<Params> }) {
-  const auth = await requireTeacher();
-  if (!auth.ok) return auth.response;
+  const context = await loadLesson(params);
+  if (!context.ok) return context.response;
+  const { supabase, admin, lessonId } = context;
 
-  const { supabase } = auth;
-  if (!supabase) {
-    return NextResponse.json({ error: "Supabase not configured" }, { status: 500 });
-  }
+  const { error } = await supabase.from("lessons").update({ ppt_url: null }).eq("id", lessonId);
+  if (error) return jsonError(error.message, 500);
 
-  const { lessonId } = await params;
-
-  if (!(await verifyLessonAccess(supabase, lessonId))) {
-    return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
-  }
-
-  const filePathPrefix = `lessons/${lessonId}/resource`;
-  const { data: files, error: listError } = await supabase.storage
-    .from(RESOURCE_BUCKET)
-    .list(`lessons/${lessonId}`, { limit: 20 });
-
-  if (listError) {
-    return NextResponse.json({ error: listError.message }, { status: 500 });
-  }
-
-  const targets = (files || [])
-    .map((entry) => entry.name)
-    .filter((name) => name.startsWith("resource"))
-    .map((name) => `${filePathPrefix}${name.slice("resource".length)}`);
-
-  if (targets.length > 0) {
-    const { error: removeError } = await supabase.storage.from(RESOURCE_BUCKET).remove(targets);
-    if (removeError) {
-      return NextResponse.json({ error: removeError.message }, { status: 500 });
-    }
-  }
-
-  const { error: updateError } = await supabase.from("lessons").update({ ppt_url: null }).eq("id", lessonId);
-
-  if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 });
-  }
-
-  return NextResponse.json({ ppt_url: null }, { status: 200 });
+  await removeLessonFiles(admin, lessonId);
+  return NextResponse.json({ ppt_url: null });
 }

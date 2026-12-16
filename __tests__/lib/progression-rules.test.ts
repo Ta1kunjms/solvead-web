@@ -100,3 +100,62 @@ describe('misc helpers', () => {
     expect(clampLevelNumber(1.5)).toBeNull()
   })
 })
+
+import { findNextLevel, mapMarkerState } from '../../src/lib/progression-rules'
+
+describe('home map state', () => {
+  const rows = [
+    { level_number: 1, unlocked: true, completed: true, approval_status: 'approved' },
+    { level_number: 2, unlocked: true, completed: true, approval_status: 'pending' },
+    { level_number: 3, unlocked: true, completed: false, approval_status: 'pending' },
+    { level_number: 4, unlocked: false, completed: false, approval_status: 'pending' },
+  ]
+
+  it('picks the lowest playable, unfinished level as next', () => {
+    expect(findNextLevel(rows)).toBe(3)
+    expect(findNextLevel([])).toBe(1)
+  })
+
+  it('a denied level becomes next again', () => {
+    expect(findNextLevel([{ level_number: 1, unlocked: true, completed: false, approval_status: 'denied' }])).toBe(1)
+  })
+
+  it('derives each marker state', () => {
+    const next = findNextLevel(rows)
+    expect(mapMarkerState(1, rows[0], next)).toBe('done')
+    expect(mapMarkerState(2, rows[1], next)).toBe('awaiting')
+    expect(mapMarkerState(3, rows[2], next)).toBe('next')
+    expect(mapMarkerState(4, rows[3], next)).toBe('locked')
+    expect(mapMarkerState(5, undefined, next)).toBe('locked')
+    expect(mapMarkerState(1, { level_number: 1, unlocked: true, completed: false, approval_status: 'denied' }, 1)).toBe('redo')
+  })
+})
+
+import { computeStreak, manilaDay } from '../../src/lib/progression-rules'
+
+describe('streaks', () => {
+  // 2026-12-16 10:00 in Manila (UTC+8)
+  const now = new Date('2026-12-16T02:00:00Z')
+
+  it('uses Philippine calendar days', () => {
+    expect(manilaDay('2026-12-15T17:30:00Z')).toBe('2026-12-16')
+  })
+
+  it('counts consecutive days ending today', () => {
+    expect(computeStreak(['2026-12-16T01:00:00Z', '2026-12-15T01:00:00Z', '2026-12-14T01:00:00Z', '2026-12-12T01:00:00Z'], now)).toBe(3)
+  })
+
+  it('stays alive when the last activity was yesterday', () => {
+    expect(computeStreak(['2026-12-15T01:00:00Z', '2026-12-14T01:00:00Z'], now)).toBe(2)
+  })
+
+  it('breaks after a missed day, and handles empty input', () => {
+    expect(computeStreak(['2026-12-14T01:00:00Z'], now)).toBe(0)
+    expect(computeStreak([], now)).toBe(0)
+    expect(computeStreak([null, undefined], now)).toBe(0)
+  })
+
+  it('counts several attempts on one day once', () => {
+    expect(computeStreak(['2026-12-16T01:00:00Z', '2026-12-16T03:00:00Z'], now)).toBe(1)
+  })
+})

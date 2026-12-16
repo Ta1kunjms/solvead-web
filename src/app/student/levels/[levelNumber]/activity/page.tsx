@@ -112,14 +112,14 @@ export default async function StudentActivityPage({ params }: { params: Promise<
       brightnessMultiplier={brightnessMultiplier}
       darkMode={preferences.dark_mode}
     >
-      <section className="mx-auto max-w-5xl rounded-2xl border border-teal-400/30 bg-slate-900/70 p-6">
-        <p className="text-sm uppercase tracking-[0.2em] text-teal-300">Level {levelNumber} {copy.levelActivities}</p>
-        <h1 className="mt-2 text-3xl font-bold text-teal-100">{copy.requiredMissions}</h1>
-        <p className="mt-2 text-teal-50/90">{copy.completeRequiredActivities}</p>
+      <section className="mx-auto max-w-5xl rounded-2xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-6">
+        <p className="text-sm uppercase tracking-[0.2em] text-[#8a5a1c]">Level {levelNumber} {copy.levelActivities}</p>
+        <h1 className="mt-2 text-3xl font-bold text-[#4b2f12]">{copy.requiredMissions}</h1>
+        <p className="mt-2 text-[#5a3d1c]">{copy.completeRequiredActivities}</p>
 
         <div className="mt-6 space-y-3">
           {activityList.length === 0 ? (
-            <article className="rounded-xl border border-zinc-700 bg-zinc-900/70 p-4 text-zinc-200">
+            <article className="rounded-xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-4 text-[#5a3d1c]">
               {copy.noPublishedActivities}
             </article>
           ) : (
@@ -128,29 +128,29 @@ export default async function StudentActivityPage({ params }: { params: Promise<
                 const items = activityItemsByActivity.get(activity.id) || [];
                 return (
                   <section key={activity.id} id={`activity-${activity.id}`} className="space-y-3">
-                    <div className="rounded-xl border border-teal-300/30 bg-teal-400/10 p-4">
+                    <div className="rounded-xl border border-[#b98a4f]/45 bg-[#f6e3b8]/70 p-4">
                       <div className="flex items-center justify-between gap-2">
-                        <h2 className="text-lg font-semibold text-white">
+                        <h2 className="text-lg font-semibold text-[#3f2a12]">
                           {index + 1}. {activity.title}
                         </h2>
-                        <span className="rounded-full border border-teal-300/40 px-2 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-teal-100">
+                        <span className="rounded-full border border-[#b98a4f]/55 px-2 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-[#4b2f12]">
                           {activity.activity_type}
                         </span>
                       </div>
-                      <p className="mt-1 text-sm text-teal-50/90">{activity.instructions ?? "No instructions provided."}</p>
-                      <p className="mt-2 text-xs text-teal-200/90">
+                      <p className="mt-1 text-sm text-[#5a3d1c]">{activity.instructions ?? "No instructions provided."}</p>
+                      <p className="mt-2 text-xs text-[#8a5a1c]">
                         {activity.is_required ? "Required for level unlock" : "Optional"}
                       </p>
                     </div>
 {activity.html_url && (
-                       <div className="rounded-xl border border-teal-300/30 bg-white/5 p-4">
+                       <div className="rounded-xl border border-[#b98a4f]/45 bg-[#f6e3b8]/60 p-4">
                          <div className="flex flex-wrap items-center justify-between gap-2">
-                           <p className="text-sm font-semibold text-teal-100">HTML Activity Content</p>
+                           <p className="text-sm font-semibold text-[#4b2f12]">HTML Activity Content</p>
                            <Link
                              href={activity.html_url}
                              target="_blank"
                              rel="noreferrer"
-                             className="text-xs font-semibold text-teal-200 underline"
+                             className="text-xs font-semibold text-[#8a5a1c] underline"
                            >
                              Open in new tab
                            </Link>
@@ -158,7 +158,7 @@ export default async function StudentActivityPage({ params }: { params: Promise<
                          <HtmlActivityFrame
                            activityId={activity.id}
                            title={`Activity HTML ${activity.title}`}
-                           className="mt-3 h-[420px] w-full rounded-lg border border-teal-300/30 bg-white"
+                           className="mt-3 h-[420px] w-full rounded-lg border border-[#b98a4f]/45 bg-white"
                          />
                        </div>
                      )}
@@ -180,13 +180,13 @@ export default async function StudentActivityPage({ params }: { params: Promise<
         <div className="mt-6 flex flex-wrap gap-3">
           <Link
             href={`/student/levels/${levelNumber}`}
-            className="inline-flex rounded-lg border border-white/20 bg-white/5 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/10"
+            className="inline-flex rounded-lg border border-[#b98a4f]/50 bg-[#f6e3b8]/60 px-4 py-2 text-sm font-semibold text-[#3f2a12] transition hover:bg-[#efd29a]/70"
           >
             {copy.backToLevel}
           </Link>
           <Link
             href="/"
-            className="inline-flex rounded-lg border border-teal-300/40 bg-teal-400/10 px-4 py-2 text-sm font-semibold text-teal-100 transition hover:bg-teal-400/20"
+            className="inline-flex rounded-lg border border-[#b98a4f]/55 bg-[#f6e3b8]/70 px-4 py-2 text-sm font-semibold text-[#4b2f12] transition hover:bg-[#efd29a]/80"
           >
             {copy.returnToMap}
           </Link>

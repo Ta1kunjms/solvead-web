@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Hourglass, RotateCcw } from "lucide-react";
 import { LevelEntryCards } from "./ActivityPlayer";
 import { useResponsiveScale } from "@/lib/useResponsiveScale";
 
@@ -36,6 +37,8 @@ type LevelPageClientProps = {
   backgroundStyle: React.CSSProperties;
   baseFontSizeClass: string;
   announcement?: string | null;
+  /** Where the level stands with the teacher: waiting for approval, or to be redone. */
+  statusNote?: { tone: "awaiting" | "redo"; text: string } | null;
 };
 
 export function LevelPageClient({
@@ -48,8 +51,9 @@ export function LevelPageClient({
   backgroundStyle,
   baseFontSizeClass,
   announcement,
+  statusNote,
 }: LevelPageClientProps) {
-  const { scale, isMobileViewport } = useResponsiveScale();
+  const { scale, isMobileViewport, isMobilePortrait } = useResponsiveScale();
 
   return (
     <main className={`relative min-h-screen overflow-hidden text-white ${baseFontSizeClass}`}>
@@ -59,10 +63,27 @@ export function LevelPageClient({
         aria-hidden="true"
       />
 
-      {isMobileViewport ? (
+      {isMobilePortrait ? (
         <div className="absolute left-1/2 top-2 z-50 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-[10px] text-white/80">
           Rotate to landscape for best experience
         </div>
+      ) : null}
+
+      {/* Outside the zoomed content so it stays readable on phones. */}
+      {statusNote ? (
+        <p
+          role="note"
+          className={`relative z-10 mx-auto mt-4 flex w-fit max-w-[calc(100%-2rem)] items-center gap-2 rounded-2xl border-2 border-[#fdeecf] portrait:mt-10 px-4 py-2 text-sm font-bold text-white shadow-lg ${
+            statusNote.tone === "redo" ? "bg-[#b3261e]" : "bg-[#8a5a00]"
+          }`}
+        >
+          {statusNote.tone === "redo" ? (
+            <RotateCcw aria-hidden="true" className="size-4 shrink-0" />
+          ) : (
+            <Hourglass aria-hidden="true" className="size-4 shrink-0" />
+          )}
+          {statusNote.text}
+        </p>
       ) : null}
 
       <div

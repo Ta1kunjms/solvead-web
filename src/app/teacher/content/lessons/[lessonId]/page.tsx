@@ -2,6 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import Link from "next/link";
 import { LessonEditorPanel } from "../../../components/LessonEditorPanel";
+import { PageHeader } from "@/components/teacher/ui";
 
 type Params = {
   lessonId: string;
@@ -51,18 +52,15 @@ export default async function EditLessonPage({ params }: { params: Promise<Param
 
   return (
     <section className="space-y-6">
-      <div className="teacher-panel teacher-entrance p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="teacher-eyebrow">Edit Lesson</p>
-            <h1 className="teacher-title mt-2">{lesson.title}</h1>
-            <p className="teacher-subtitle mt-1">Level {levelNumber}: {levelTitle}</p>
-          </div>
-          <Link href="/teacher/content" className="teacher-button-ghost">
-            Back to Content
+      <PageHeader
+        title={lesson.title}
+        description={`Level ${levelNumber}: ${levelTitle}`}
+        actions={
+          <Link href={`/teacher/content?level=${levelNumber}&tab=lessons`} className="teacher-button-ghost">
+            Back to levels & activities
           </Link>
-        </div>
-      </div>
+        }
+      />
 
       <LessonEditorPanel
         lesson={lesson as never}

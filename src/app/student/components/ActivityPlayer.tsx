@@ -4,11 +4,11 @@ import { FormEvent, useEffect, useId, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { ActivityGameResult, HtmlActivityFrame, HtmlActivityFrameHandle } from "@/app/components/HtmlActivityFrame";
-import { SCREENSHOT_ACCEPT, MAX_SCREENSHOT_SIZE_BYTES, validateScreenshotFile } from "@/lib/screenshot";
+import { SCREENSHOT_ACCEPT, validateScreenshotFile } from "@/lib/screenshot";
+import { compressPhoto, compressStudentFile } from "@/lib/compression/client";
 import { UNGRADED_ACTIVITY_TYPES } from "@/lib/progression-rules";
 import { ReflectionAfterActivity } from "./ReflectionAfterActivity";
 
-const MAX_SUBMISSION_FILE_BYTES = 25 * 1024 * 1024;
 const UNGRADED_TYPES: readonly string[] = UNGRADED_ACTIVITY_TYPES;
 
 type ActivitySummary = {
@@ -217,11 +217,22 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
       formData.append("passed", isUngraded ? "1" : String(latestResult?.passed ? 1 : 0));
 
       if (outputType === "photo" && screenshot) {
-        formData.append("screenshot", screenshot);
+        const photo = await compressPhoto(screenshot);
+        const check = await validateScreenshotFile(photo);
+        if ("error" in check) {
+          setAttemptError(check.error);
+          return;
+        }
+        formData.append("screenshot", photo);
       } else if (outputType === "text" && textResp) {
         formData.append("text_response", textResp);
       } else if (outputType === "file" && submissionFile) {
-        formData.append("submission_file", submissionFile);
+        const prepared = await compressStudentFile(submissionFile);
+        if ("error" in prepared) {
+          setAttemptError(prepared.error);
+          return;
+        }
+        formData.append("submission_file", prepared.file);
       }
 
       const response = await fetch("/api/activities/submit-html-result", {
@@ -260,15 +271,12 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
 
     if (outputType === "photo") {
       if (!screenshotFile) { setAttemptError("Screenshot is required"); return; }
-      const val = await validateScreenshotFile(screenshotFile);
-      if ("error" in val) { setAttemptError(val.error); return; }
       await submitHtmlResult(activeActivity, screenshotFile, null, null);
     } else if (outputType === "text") {
       if (!textResponse.trim()) { setAttemptError("Please enter your response"); return; }
       await submitHtmlResult(activeActivity, null, textResponse, null);
     } else if (outputType === "file") {
       if (!submissionFile) { setAttemptError("Please choose a file to submit"); return; }
-      if (submissionFile.size > MAX_SUBMISSION_FILE_BYTES) { setAttemptError("File exceeds 25MB limit"); return; }
       await submitHtmlResult(activeActivity, null, null, submissionFile);
     } else {
       await submitHtmlResult(activeActivity, null, null, null);
@@ -279,6 +287,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
     <>
       <Image
         src="/assets/lesson-activity/water-border.png"
+        sizes="(min-width: 768px) min(560px, 50vw), min(560px, 100vw)"
         alt="Lesson frame"
         width={3508}
         height={2480}
@@ -331,6 +340,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
           >
             <Image
               src="/assets/lesson-activity/wooden-border.png"
+        sizes="(min-width: 768px) min(560px, 50vw), min(560px, 100vw)"
               alt="Activity frame"
               width={3508}
               height={2480}
@@ -360,6 +370,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
             >
               <Image
                 src="/assets/lesson-activity/wooden-border.png"
+        sizes="(min-width: 768px) min(560px, 50vw), min(560px, 100vw)"
                 alt="Activity frame"
                 width={3508}
                 height={2480}
@@ -388,7 +399,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
             role="dialog"
             aria-modal="true"
             aria-labelledby={titleId}
-            className="relative flex h-full w-full flex-col overflow-hidden bg-slate-900/95 text-white"
+            className="relative flex h-full w-full flex-col overflow-hidden bg-[#2b1a0b] text-white"
           >
             <h2 id={titleId} className="sr-only">
               {activeActivity.displayTitle}
@@ -446,27 +457,27 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
               )}
             </div>
 
-            <div className="border-t border-white/10 bg-slate-950/70 px-4 py-4 sm:px-6">
-              <div className="mx-auto flex w-full max-w-4xl items-center justify-between rounded-xl border border-white/10 bg-white/5 px-4 py-3">
+            <div className="border-t-4 border-[#c9a670] bg-gradient-to-b from-[#6b3f17] to-[#4a2a0f] px-4 py-4 sm:px-6">
+              <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 rounded-xl border-2 border-[#c9a670]/70 bg-[#fbf1da] px-4 py-3 text-[#3f2a12] shadow-[0_6px_14px_rgba(0,0,0,0.35)]">
                 <div>
                   {UNGRADED_TYPES.includes(activeActivity.activity_type ?? "") ? (
                     <>
-                      <p className="text-sm font-semibold text-teal-100">Finished reading?</p>
-                      <p className="text-xs text-white/70">Mark as completed when you&apos;re done.</p>
+                      <p className="text-base font-black text-[#4b2f12]">Finished reading?</p>
+                      <p className="text-sm font-semibold text-[#6b4a24]">Mark as completed when you&apos;re done.</p>
                     </>
                   ) : pendingGameResult ? (
                     <>
-                      <p className="text-sm font-semibold text-emerald-100">
+                      <p className="text-base font-black text-[#1d6b34]">
                         Score: {pendingGameResult.score}/{pendingGameResult.maxScore}
                       </p>
-                      <p className="text-xs text-white/70">
+                      <p className="text-sm font-semibold text-[#6b4a24]">
                         {pendingGameResult.passed ? "Passed!" : "Try again to improve"}
                       </p>
                     </>
                   ) : (
                     <>
-                      <p className="text-sm font-semibold text-teal-100">Finished the activity?</p>
-                      <p className="text-xs text-white/70">
+                      <p className="text-base font-black text-[#4b2f12]">Finished the activity?</p>
+                      <p className="text-sm font-semibold text-[#6b4a24]">
                         Submit when you&apos;re done. Your teacher will review.
                       </p>
                     </>
@@ -476,7 +487,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                   type="button"
                   onClick={() => { void handleCloseFromButton(); }}
                   disabled={isClosingFromX}
-                  className="rounded-lg border border-teal-300/40 bg-teal-400/10 px-4 py-2 text-sm font-semibold text-teal-100 transition hover:scale-105 hover:bg-teal-400/30 active:scale-95 disabled:opacity-60"
+                  className="shrink-0 rounded-xl border-2 border-[#5c300a] bg-gradient-to-b from-[#b5651d] to-[#8a4a12] px-5 py-2.5 text-base font-black text-white shadow-[0_6px_12px_rgba(77,44,18,0.3)] transition hover:scale-105 hover:brightness-110 active:scale-95 disabled:opacity-60"
                 >
                   {isClosingFromX ? "Submitting..." : (activeActivity.button_label || "Submit Activity")}
                 </button>
@@ -485,26 +496,26 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
 
             {showScreenshotModal && (
               <div className="absolute inset-0 z-60 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm">
-                <div className="w-full max-w-md rounded-2xl border border-white/20 bg-slate-900/95 p-6 shadow-2xl">
-                  <h3 className="text-lg font-semibold text-white">Submit Activity Result</h3>
+                <div className="w-full max-w-md rounded-2xl border border-[#b98a4f]/50 bg-[#fbf1da] p-6 shadow-2xl">
+                  <h3 className="text-lg font-semibold text-[#3f2a12]">Submit Activity Result</h3>
 
                   {activeActivity.output_type === "text" ? (
                     <div className="mt-4">
-                      <label className="block text-sm font-medium text-teal-100">Your Response</label>
+                      <label className="block text-sm font-medium text-[#4b2f12]">Your Response</label>
                       <textarea
                         rows={5}
                         value={textResponse}
                         onChange={(e) => { setTextResponse(e.target.value); setAttemptError(null); }}
                         placeholder="Type your response here..."
-                        className="mt-2 block w-full rounded-md border border-white/10 bg-slate-900/80 px-3 py-2 text-sm text-white placeholder-white/30"
+                        className="mt-2 block w-full rounded-md border border-[#b98a4f]/40 bg-[#fbf1da] px-3 py-2 text-sm text-[#3f2a12] placeholder-[#8a6a3f]/70"
                       />
                     </div>
                   ) : activeActivity.output_type === "photo" ? (
                     <div className="mt-4">
-                      <p className="mt-1 text-sm text-white/70">Select a screenshot for your teacher to review.</p>
-                      <label className="mt-4 block text-sm font-medium text-teal-100">Screenshot (JPG, PNG, WEBP)</label>
+                      <p className="mt-1 text-sm text-[#6b4a24]">Select a screenshot for your teacher to review.</p>
+                      <label className="mt-4 block text-sm font-medium text-[#4b2f12]">Screenshot (JPG, PNG, WEBP)</label>
                       {screenshotPreviewUrl ? (
-                        <div className="mt-2 overflow-hidden rounded-lg border border-white/10 bg-slate-950/60">
+                        <div className="mt-2 overflow-hidden rounded-lg border border-[#b98a4f]/40 bg-[#f3e2bd]/80">
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={screenshotPreviewUrl} alt="Selected screenshot preview" className="block max-h-56 w-full object-contain" />
                         </div>
@@ -519,29 +530,29 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                           setScreenshotPreviewUrl(file ? URL.createObjectURL(file) : null);
                           if (attemptError) setAttemptError(null);
                         }}
-                        className="mt-2 block w-full rounded-md border border-white/10 bg-slate-900/80 px-3 py-2 text-sm text-white file:mr-4 file:rounded-md file:border-0 file:bg-teal-400/20 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-teal-100"
+                        className="mt-2 block w-full rounded-md border border-[#b98a4f]/40 bg-[#fbf1da] px-3 py-2 text-sm text-[#3f2a12] file:mr-4 file:rounded-md file:border-0 file:bg-[#efd29a]/80 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-[#4b2f12]"
                       />
-                      <p className="mt-2 text-xs text-white/60">{screenshotFile ? `Selected: ${screenshotFile.name}` : "No screenshot selected"}</p>
+                      <p className="mt-2 text-xs text-[#6b4a24]">{screenshotFile ? `Selected: ${screenshotFile.name}` : "No screenshot selected"}</p>
                     </div>
                   ) : activeActivity.output_type === "file" ? (
                     <div className="mt-4">
-                      <label className="block text-sm font-medium text-teal-100">Upload your file (max 25MB)</label>
+                      <label className="block text-sm font-medium text-[#4b2f12]">Upload your file (photos, PDF and Office files are made smaller automatically; max 4 MB after that)</label>
                       <input
                         type="file"
                         onChange={(event) => {
                           setSubmissionFile(event.target.files?.[0] ?? null);
                           if (attemptError) setAttemptError(null);
                         }}
-                        className="mt-2 block w-full rounded-md border border-white/10 bg-slate-900/80 px-3 py-2 text-sm text-white file:mr-4 file:rounded-md file:border-0 file:bg-teal-400/20 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-teal-100"
+                        className="mt-2 block w-full rounded-md border border-[#b98a4f]/40 bg-[#fbf1da] px-3 py-2 text-sm text-[#3f2a12] file:mr-4 file:rounded-md file:border-0 file:bg-[#efd29a]/80 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-[#4b2f12]"
                       />
-                      <p className="mt-2 text-xs text-white/60">{submissionFile ? `Selected: ${submissionFile.name}` : "No file selected"}</p>
+                      <p className="mt-2 text-xs text-[#6b4a24]">{submissionFile ? `Selected: ${submissionFile.name}` : "No file selected"}</p>
                     </div>
                   ) : (
-                    <p className="mt-2 text-sm text-white/70">Click Submit to mark this activity as completed.</p>
+                    <p className="mt-2 text-sm text-[#6b4a24]">Click Submit to mark this activity as completed.</p>
                   )}
 
                   {attemptError && (
-                    <p className="mt-3 rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
+                    <p className="mt-3 rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-sm text-[#7a4a00]">
                       {attemptError}
                     </p>
                   )}
@@ -550,7 +561,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                       type="button"
                       onClick={() => { setShowScreenshotModal(false); }}
                       disabled={isClosingFromX}
-                      className="flex-1 rounded-lg border border-white/20 px-4 py-2 text-sm font-medium text-white transition hover:scale-105 hover:bg-white/10 active:scale-95 disabled:opacity-60"
+                      className="flex-1 rounded-lg border border-[#b98a4f]/60 bg-[#fbf1da] px-4 py-2 text-sm font-semibold text-[#4b2f12] transition hover:scale-105 hover:bg-[#f6e3b8] active:scale-95 disabled:opacity-60"
                     >
                       Cancel
                     </button>
@@ -558,7 +569,7 @@ export function LevelEntryCards({ levelNumber, lessonCount, lessonResourceUrl, a
                       type="button"
                       onClick={() => { void handleModalSubmit(); }}
                       disabled={isClosingFromX}
-                      className="flex-1 rounded-lg bg-teal-500 px-4 py-2 text-sm font-semibold text-white transition hover:scale-105 hover:bg-teal-600 active:scale-95 disabled:opacity-60"
+                      className="flex-1 rounded-lg border-2 border-[#5c300a] bg-gradient-to-b from-[#b5651d] to-[#8a4a12] px-4 py-2 text-sm font-black text-white transition hover:scale-105 hover:brightness-110 active:scale-95 disabled:opacity-60"
                     >
                       {isClosingFromX ? "Submitting..." : "Submit"}
                     </button>
@@ -630,13 +641,6 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
       return;
     }
 
-    if (screenshotFile) {
-      const screenshotValidation = await validateScreenshotFile(screenshotFile);
-      if ("error" in screenshotValidation) {
-        setSubmitError(screenshotValidation.error);
-        return;
-      }
-    }
     setIsSubmitting(true);
 
     try {
@@ -648,7 +652,12 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
           responses: responsesPayload,
         }),
       );
-      if (screenshotFile) formData.append("screenshot", screenshotFile);
+      if (screenshotFile) {
+        const photo = await compressPhoto(screenshotFile);
+        const check = await validateScreenshotFile(photo);
+        if ("error" in check) throw new Error(check.error);
+        formData.append("screenshot", photo);
+      }
 
       const response = await fetch("/api/activities/submit", {
         method: "POST",
@@ -686,7 +695,7 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
     <form
       ref={formRef}
       onSubmit={handleSubmit}
-      className="rounded-xl border border-teal-300/30 bg-slate-900/70 p-4"
+      className="rounded-xl border border-[#b98a4f]/45 bg-[#fbf1da]/95 p-4"
     >
       <div className="space-y-4">
         {items.map((item, index) => {
@@ -694,12 +703,12 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
           const choices = item.options_json?.choices ?? [];
 
           return (
-            <section key={item.id} className="rounded-lg border border-white/10 bg-white/5 p-4">
+            <section key={item.id} className="rounded-lg border border-[#b98a4f]/40 bg-[#f6e3b8]/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-teal-100">
+                <h3 className="text-sm font-semibold text-[#4b2f12]">
                   {index + 1}. {item.prompt}
                 </h3>
-                <span className="text-xs uppercase tracking-[0.2em] text-teal-200">
+                <span className="text-xs uppercase tracking-[0.2em] text-[#8a5a1c]">
                   {item.is_required ? "Required" : "Optional"}
                 </span>
               </div>
@@ -707,10 +716,10 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
               {item.item_type === "multiple_choice" ? (
                 <div className="mt-3 space-y-2">
                   {choices.length === 0 ? (
-                    <p className="text-xs text-amber-200">No choices configured for this item.</p>
+                    <p className="text-xs text-[#7a4a00]">No choices configured for this item.</p>
                   ) : (
                     choices.map((choice) => (
-                      <label key={choice} className="flex items-center gap-2 text-sm text-white">
+                      <label key={choice} className="flex items-center gap-2 text-sm text-[#3f2a12]">
                         <input
                           type="radio"
                           name={`choice-${item.id}`}
@@ -732,7 +741,7 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
               ) : null}
 
               {item.item_type === "true_false" ? (
-                <div className="mt-3 flex gap-4 text-sm text-white">
+                <div className="mt-3 flex gap-4 text-sm text-[#3f2a12]">
                   {["true", "false"].map((choice) => (
                     <label key={choice} className="flex items-center gap-2">
                       <input
@@ -765,7 +774,7 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
                     }))
                   }
                   placeholder="Type your answer"
-                  className="mt-3 w-full rounded-md border border-white/10 bg-slate-900/70 px-3 py-2 text-sm text-white placeholder:text-white/50"
+                  className="mt-3 w-full rounded-md border border-[#b98a4f]/40 bg-[#fbf1da]/95 px-3 py-2 text-sm text-[#3f2a12] placeholder:text-[#8a6a3f]/70"
                 />
               ) : null}
 
@@ -780,7 +789,7 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
                   }
                   placeholder="Write your response"
                   rows={4}
-                  className="mt-3 w-full rounded-md border border-white/10 bg-slate-900/70 px-3 py-2 text-sm text-white placeholder:text-white/50"
+                  className="mt-3 w-full rounded-md border border-[#b98a4f]/40 bg-[#fbf1da]/95 px-3 py-2 text-sm text-[#3f2a12] placeholder:text-[#8a6a3f]/70"
                 />
               ) : null}
             </section>
@@ -789,21 +798,21 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
       </div>
 
       {submitError ? (
-        <div className="mt-4 rounded-lg border border-amber-300/40 bg-amber-400/10 px-4 py-3 text-sm text-amber-100">
+        <div className="mt-4 rounded-lg border border-amber-300/40 bg-amber-400/10 px-4 py-3 text-sm text-[#7a4a00]">
           {submitError}
         </div>
       ) : null}
 
       {requiresScreenshot ? (
-      <div className="mt-4 rounded-lg border border-white/10 bg-slate-950/40 px-4 py-3">
-        <label className="block text-sm font-semibold text-teal-100" htmlFor={`screenshot-${activityId}`}>
+      <div className="mt-4 rounded-lg border border-[#b98a4f]/40 bg-[#f3e2bd]/80 px-4 py-3">
+        <label className="block text-sm font-semibold text-[#4b2f12]" htmlFor={`screenshot-${activityId}`}>
           Upload screenshot
         </label>
-        <p className="mt-1 text-xs text-white/70">
-          Upload a JPG, PNG, or WEBP file up to {Math.round(MAX_SCREENSHOT_SIZE_BYTES / (1024 * 1024))}MB.
+        <p className="mt-1 text-xs text-[#6b4a24]">
+          Upload a JPG, PNG, or WEBP file. Big photos are made smaller automatically.
         </p>
         {screenshotPreviewUrl ? (
-          <div className="mt-3 overflow-hidden rounded-lg border border-white/10 bg-slate-950/60">
+          <div className="mt-3 overflow-hidden rounded-lg border border-[#b98a4f]/40 bg-[#f3e2bd]/80">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={screenshotPreviewUrl}
@@ -827,20 +836,20 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
               setSubmitError(null);
             }
           }}
-          className="mt-3 block w-full rounded-md border border-white/10 bg-slate-900/80 px-3 py-2 text-sm text-white file:mr-4 file:rounded-md file:border-0 file:bg-teal-400/20 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-teal-100"
+          className="mt-3 block w-full rounded-md border border-[#b98a4f]/40 bg-[#fbf1da] px-3 py-2 text-sm text-[#3f2a12] file:mr-4 file:rounded-md file:border-0 file:bg-[#efd29a]/80 file:px-3 file:py-1.5 file:text-sm file:font-semibold file:text-[#4b2f12]"
         />
         {screenshotFile ? (
-          <p className="mt-2 text-xs text-teal-100/80">Selected: {screenshotFile.name}</p>
+          <p className="mt-2 text-xs text-[#5a3d1c]">Selected: {screenshotFile.name}</p>
         ) : (
-          <p className="mt-2 text-xs text-amber-100/80">No screenshot selected yet.</p>
+          <p className="mt-2 text-xs text-[#7a4a00]">No screenshot selected yet.</p>
         )}
       </div>
       ) : null}
 
       {result ? (
-        <div className="mt-4 rounded-lg border border-emerald-300/40 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-100">
+        <div className="mt-4 rounded-lg border border-emerald-300/40 bg-emerald-400/10 px-4 py-3 text-sm text-[#1d6b34]">
           <p className="font-semibold">Score: {result.score}%</p>
-          {result.feedback ? <p className="mt-1 text-xs text-emerald-100/80">{result.feedback}</p> : null}
+          {result.feedback ? <p className="mt-1 text-xs text-[#1d6b34]">{result.feedback}</p> : null}
         </div>
       ) : null}
 
@@ -860,12 +869,12 @@ export function ActivityPlayer({ activityId, outputType = "none", items, onSubmi
         <button
           type="submit"
           disabled={isSubmitting}
-          className="rounded-lg border border-teal-300/40 bg-teal-400/10 px-4 py-2 text-sm font-semibold text-teal-100 transition hover:bg-teal-400/20 disabled:opacity-60"
+          className="rounded-xl border-2 border-[#5c300a] bg-gradient-to-b from-[#b5651d] to-[#8a4a12] px-6 py-2.5 text-base font-black text-white shadow-[0_6px_12px_rgba(77,44,18,0.3)] transition hover:brightness-110 active:scale-95 disabled:opacity-60"
         >
           {isSubmitting ? "Submitting..." : "Submit Activity"}
         </button>
         {requiredMissing.length > 0 ? (
-          <span className="text-xs text-teal-200">
+          <span className="text-xs text-[#8a5a1c]">
             {requiredMissing.length} required item{requiredMissing.length === 1 ? "" : "s"} remaining
           </span>
         ) : null}

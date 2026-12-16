@@ -42,11 +42,11 @@ export default function ReflectionPrompt({
   // Show confirmation after submission
   if (submitted) {
     return (
-      <div className="bg-gradient-to-r from-cyan-50 to-blue-50 border border-cyan-200 rounded-lg p-6 text-center">
-        <div data-testid="reflection-submitted" className="text-xl font-bold text-cyan-700 mb-2">
+      <div className="bg-gradient-to-r from-[#fbf1da] to-[#f6e3b8] border border-[#b98a4f]/50 rounded-lg p-6 text-center">
+        <div data-testid="reflection-submitted" className="text-xl font-bold text-[#4b2f12] mb-2">
           ✨ Thank you for your reflection!
         </div>
-        <p className="text-cyan-600 text-sm">
+        <p className="text-[#6b4a24] text-sm">
           Your teacher will review your response and provide feedback.
         </p>
       </div>
@@ -54,10 +54,10 @@ export default function ReflectionPrompt({
   }
 
   return (
-    <div className="bg-blue-50 border border-blue-200 rounded-lg p-6 space-y-4">
+    <div className="bg-[#fbf1da] border border-[#b98a4f]/50 rounded-lg p-6 space-y-4">
       <div>
-        <h3 className="font-bold text-lg text-blue-900 mb-2">💭 Reflection Prompt</h3>
-        <p className="text-blue-800 text-base">{promptText}</p>
+        <h3 className="font-bold text-lg text-[#4b2f12] mb-2">💭 Reflection Prompt</h3>
+        <p className="text-[#5a3d1c] text-base">{promptText}</p>
       </div>
 
       <div>
@@ -69,18 +69,18 @@ export default function ReflectionPrompt({
             setError(null)
           }}
           placeholder="Write your thoughts here... (10-2000 characters)"
-          className="w-full h-32 p-3 border border-blue-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+          className="w-full h-32 p-3 border border-[#b98a4f]/60 rounded-md focus:outline-none focus:ring-2 focus:ring-[#b5651d] focus:border-transparent resize-none"
         />
         <div className="flex justify-between items-center mt-2">
           <span
             className={`text-sm ${
-              isValid ? 'text-blue-600' : 'text-orange-600'
+              isValid ? 'text-[#8a4a12]' : 'text-[#9a3412]'
             }`}
           >
             {characterCount}/2000 characters
           </span>
           {characterCount < 10 && characterCount > 0 && (
-            <span className="text-xs text-orange-500">
+            <span className="text-xs font-semibold text-[#9a3412]">
               Need {10 - characterCount} more characters
             </span>
           )}
@@ -98,7 +98,7 @@ export default function ReflectionPrompt({
           <button
             onClick={onSkip}
             disabled={isLoading}
-            className="px-4 py-2 text-sm font-medium text-blue-600 border border-blue-300 rounded-md hover:bg-blue-50 disabled:opacity-50"
+            className="px-4 py-2 text-sm font-medium text-[#8a4a12] border border-[#b98a4f]/60 rounded-md hover:bg-[#f6e3b8] disabled:opacity-50"
           >
             Skip for now
           </button>
@@ -107,7 +107,7 @@ export default function ReflectionPrompt({
           onClick={handleSubmit}
           disabled={!isValid || isLoading}
           data-testid="reflection-submit-btn"
-          className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-4 py-2 text-sm font-bold text-white bg-[#8a4a12] rounded-md hover:bg-[#723c0d] disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isLoading ? 'Saving...' : 'Submit Reflection'}
         </button>

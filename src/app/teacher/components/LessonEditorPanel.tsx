@@ -2,7 +2,10 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { uploadLessonResource } from "@/lib/lesson-resource-upload"
+import { describeSavedFile, prepareLessonFile, uploadLessonResource } from "@/lib/lesson-resource-upload"
+import { formatFileSize, LESSON_FILE_ACCEPT, lessonFileTypeError } from "@/lib/upload-limits"
+import { UploadProgress, uploadStageLabel, type UploadStage } from "./UploadProgress"
+import { useConfirm, useToast } from "@/components/teacher/feedback"
 
 type Lesson = {
   id: string
@@ -23,6 +26,8 @@ type Props = {
 
 export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
   const router = useRouter()
+  const toast = useToast()
+  const confirm = useConfirm()
   const [form, setForm] = useState({
     title: lesson.title,
     summary: lesson.summary ?? "",
@@ -35,7 +40,7 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
   const [resourceFile, setResourceFile] = useState<File | null>(null)
   const [isUploadingResource, setIsUploadingResource] = useState(false)
   const [resourceUploadError, setResourceUploadError] = useState<string | null>(null)
-  const [resourceUploadProgress, setResourceUploadProgress] = useState(0)
+  const [stage, setStage] = useState<UploadStage | null>(null)
 
   const saveLesson = async () => {
     setSaving(true)
@@ -54,6 +59,7 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
         return
       }
 
+      toast("Lesson saved.")
       router.refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error")
@@ -63,7 +69,13 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
   }
 
   const deleteLesson = async () => {
-    if (!window.confirm("Delete this lesson? This cannot be undone.")) {
+    const ok = await confirm({
+      title: "Delete this lesson?",
+      message: "This cannot be undone.",
+      confirmLabel: "Delete lesson",
+      danger: true,
+    })
+    if (!ok) {
       return
     }
 
@@ -81,7 +93,8 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
         return
       }
 
-      router.push("/teacher/content")
+      toast("Lesson deleted.")
+      router.push(`/teacher/content?level=${levelNumber}&tab=lessons`)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error")
     } finally {
@@ -97,22 +110,25 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
 
     setIsUploadingResource(true)
     setResourceUploadError(null)
-    setResourceUploadProgress(0)
+    setStage({ step: "compressing", percent: 0 })
 
     try {
+      const prepared = await prepareLessonFile(resourceFile, (percent) => setStage({ step: "compressing", percent }))
       const { ppt_url } = await uploadLessonResource({
         lessonId: lesson.id,
-        file: resourceFile,
-        onProgress: setResourceUploadProgress,
+        prepared,
+        onProgress: (percent) => setStage({ step: "uploading", percent }),
       })
 
       setResourceUrl(ppt_url)
+      toast(describeSavedFile(prepared))
       setResourceFile(null)
       setForm((current) => ({ ...current, ppt_url }))
       router.refresh()
     } catch (err) {
       setResourceUploadError(err instanceof Error ? err.message : "Unknown error")
     } finally {
+      setStage(null)
       setIsUploadingResource(false)
     }
   }
@@ -122,7 +138,13 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
       return
     }
 
-    if (!window.confirm("Remove the uploaded resource file for this lesson?")) {
+    const ok = await confirm({
+      title: "Remove the lesson file?",
+      message: "Students will no longer see this file on the lesson.",
+      confirmLabel: "Remove file",
+      danger: true,
+    })
+    if (!ok) {
       return
     }
 
@@ -140,6 +162,7 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
 
       setResourceUrl(null)
       setResourceFile(null)
+      toast("Lesson file removed.")
       setForm((current) => ({ ...current, ppt_url: "" }))
       router.refresh()
     } catch (err) {
@@ -211,33 +234,37 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="teacher-label">Upload Resource File (PPT/PDF/Lumi)</label>
+              <label className="teacher-label" htmlFor="lesson-file">Upload lesson file</label>
               <input
+                id="lesson-file"
                 type="file"
-                accept=".ppt,.pptx,.pdf,.doc,.docx,.xls,.xlsx,.csv,.zip,.h5p,.lumi"
+                accept={LESSON_FILE_ACCEPT}
+                disabled={isUploadingResource}
                 onChange={(e) => {
-                  setResourceFile(e.target.files?.[0] ?? null)
-                  setResourceUploadProgress(0)
-                  setResourceUploadError(null)
+                  const file = e.target.files?.[0] ?? null
+                  setResourceFile(file)
+                  setResourceUploadError(file ? lessonFileTypeError(file.name) : null)
                 }}
                 className="teacher-input"
               />
+              <p className="mt-1 text-xs text-slate-600">
+                PPTX, PDF, DOCX, XLSX, CSV, ZIP, H5P or Lumi. Pictures are compressed on your computer before
+                uploading. Limit after compressing: 25 MB.
+              </p>
               {resourceFile ? (
-                <p className="mt-1 text-xs text-slate-500">Selected: {resourceFile.name}</p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Selected: {resourceFile.name} ({formatFileSize(resourceFile.size)})
+                </p>
               ) : null}
             </div>
-            <div className="flex items-end gap-2">
+            <div className="flex items-start gap-2 sm:pt-6">
               <button
                 type="button"
                 onClick={uploadResource}
                 disabled={isUploadingResource}
                 className="teacher-button disabled:opacity-50"
               >
-                {isUploadingResource
-                  ? resourceUploadProgress > 0
-                    ? `Uploading ${resourceUploadProgress}%`
-                    : "Uploading..."
-                  : "Upload File"}
+                {stage ? uploadStageLabel(stage) : "Upload File"}
               </button>
               <button
                 type="button"
@@ -248,20 +275,9 @@ export function LessonEditorPanel({ lesson, levelNumber, levelTitle }: Props) {
                 Remove
               </button>
             </div>
-            {isUploadingResource && resourceUploadProgress > 0 && resourceUploadProgress < 100 ? (
+            {stage ? (
               <div className="sm:col-span-2">
-                <div
-                  className="h-2 w-full overflow-hidden rounded-full bg-slate-200"
-                  role="progressbar"
-                  aria-valuenow={resourceUploadProgress}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div
-                    className="h-full bg-emerald-500 transition-[width] duration-150"
-                    style={{ width: `${resourceUploadProgress}%` }}
-                  />
-                </div>
+                <UploadProgress stage={stage} />
               </div>
             ) : null}
           </div>

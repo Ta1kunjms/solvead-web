@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Badge, Empty, Panel, cx } from "@/components/teacher/ui";
 
 type LeaderboardRow = {
   rank: number;
@@ -14,7 +15,10 @@ type LeaderboardRow = {
   total_time_seconds: number;
 };
 
-export function LeaderboardWidget() {
+const MEDAL = ["bg-amber-400 text-amber-950", "bg-stone-300 text-stone-900", "bg-orange-300 text-orange-950"];
+
+/** Class-scoped rankings for the teacher's students. `limit` trims the list (e.g. on the overview). */
+export function LeaderboardWidget({ limit, title = "Rankings" }: { limit?: number; title?: string }) {
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -22,64 +26,51 @@ export function LeaderboardWidget() {
   useEffect(() => {
     fetch("/api/leaderboards/top-students?all=true")
       .then((res) => {
-        if (!res.ok) throw new Error("Failed to load leaderboard");
+        if (!res.ok) throw new Error("Could not load the rankings.");
         return res.json();
       })
-      .then((data: { rows: LeaderboardRow[] }) => {
-        setRows(data.rows);
-        setLoading(false);
-      })
-      .catch((err: Error) => {
-        setError(err.message);
-        setLoading(false);
-      });
+      .then((data: { rows: LeaderboardRow[] }) => setRows(data.rows ?? []))
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
   }, []);
 
+  const shown = typeof limit === "number" ? rows.slice(0, limit) : rows;
+
   return (
-    <aside className="teacher-panel p-5">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-lg font-semibold text-slate-900">Rankings</h2>
-        <span className="teacher-chip">{rows.length} players</span>
-      </div>
-
-      {loading && (
-        <div className="space-y-2">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="flex items-center justify-between rounded-lg border border-gray-200 bg-white px-3 py-2">
-              <div className="flex items-center gap-3">
-                <div className="h-5 w-6 animate-pulse rounded bg-gray-200" />
-                <div className="h-4 w-32 animate-pulse rounded bg-gray-200" />
-              </div>
-              <div className="h-4 w-12 animate-pulse rounded bg-gray-200" />
-            </div>
+    <Panel title={title} id={`leaderboard-${limit ?? "all"}`} actions={<Badge>{rows.length} students</Badge>}>
+      {loading ? (
+        <div className="space-y-2" aria-hidden="true">
+          {Array.from({ length: Math.min(limit ?? 6, 6) }, (_, index) => (
+            <div key={index} className="h-10 rounded-lg bg-sa-line/50 motion-safe:animate-pulse" />
           ))}
         </div>
-      )}
-
-      {error && <p className="teacher-alert teacher-alert--error">{error}</p>}
-
-      {!loading && !error && rows.length === 0 && (
-        <p className="teacher-helper">No players yet.</p>
-      )}
-
-      {!loading && !error && rows.length > 0 && (
-        <div className="max-h-[600px] space-y-1.5 overflow-y-auto pr-1">
-          {rows.map((row) => (
-            <div
-              key={row.student_id}
-              className="flex items-center justify-between rounded-lg border border-gray-100 bg-white px-3 py-2 text-sm transition-colors hover:bg-gray-50"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="w-7 shrink-0 text-center font-black text-slate-400 sm:text-base">
-                  #{row.rank}
+      ) : error ? (
+        <p className="text-sm text-sa-alert">{error}</p>
+      ) : shown.length === 0 ? (
+        <Empty title="No rankings yet">Students appear here once they are in your classes and earn points.</Empty>
+      ) : (
+        <ol className="space-y-1">
+          {shown.map((row) => (
+            <li key={row.student_id} className="flex items-center gap-3 rounded-lg px-2 py-2 text-sm hover:bg-sa-hover">
+              <span
+                className={cx(
+                  "inline-flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-bold tabular-nums",
+                  MEDAL[row.rank - 1] ?? "bg-sa-bg text-sa-muted ring-1 ring-sa-line",
+                )}
+              >
+                {row.rank}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-semibold text-sa-ink">{row.student_name}</span>
+                <span className="block text-xs text-sa-muted">
+                  {row.levels_completed} level{row.levels_completed === 1 ? "" : "s"} · {row.total_stars} ★
                 </span>
-                <span className="truncate font-semibold text-slate-900">{row.student_name}</span>
-              </div>
-              <span className="shrink-0 font-bold text-slate-700">{row.total_points} pts</span>
-            </div>
+              </span>
+              <span className="shrink-0 font-bold text-sa-ink tabular-nums">{row.total_points} pts</span>
+            </li>
           ))}
-        </div>
+        </ol>
       )}
-    </aside>
+    </Panel>
   );
 }

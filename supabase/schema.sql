@@ -1040,7 +1040,7 @@ create policy "activity_submissions_teacher_select"
 
 -- Storage bucket for lesson resource uploads (PPT, PDFs, etc.)
 insert into storage.buckets (id, name, public, file_size_limit)
-values ('lesson-resources', 'lesson-resources', true, 209715200)
+values ('lesson-resources', 'lesson-resources', true, 26214400)
 on conflict (id) do update
 set public = excluded.public,
     file_size_limit = excluded.file_size_limit;

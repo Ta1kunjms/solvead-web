@@ -1,70 +1,80 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { BookOpen, ChevronRight, Gamepad2, Plus, Settings2 } from "lucide-react";
 import { CreateLessonForm } from "../components/CreateLessonForm";
 import { CreateActivityForm } from "../components/CreateActivityForm";
+import { Badge, Empty, Notice, PageHeader, Panel, StatusBadge, btn, cx, inputClass, labelClass } from "@/components/teacher/ui";
+import { Tabs } from "@/components/teacher/Tabs";
+import { useToast } from "@/components/teacher/feedback";
 
-type Level = {
-  id: string;
-  level_number: number;
-  title: string;
-  announcement?: string | null;
-  geometry_focus: string;
-};
+type Level = { id: string; level_number: number; title: string; announcement?: string | null; geometry_focus: string };
+type Lesson = { id: string; title: string; is_published: boolean };
+type Activity = { id: string; title: string; activity_type: string; is_published: boolean };
+type LevelContent = { level: Level; lessons: Lesson[]; activities: Activity[] };
 
-type Lesson = {
-  id: string;
-  title: string;
-  is_published: boolean;
-};
+const TAB_IDS = ["activities", "lessons", "details"] as const;
+type TabId = (typeof TAB_IDS)[number];
 
-type Activity = {
-  id: string;
-  title: string;
-  activity_type: string;
-  is_published: boolean;
-};
+function ContentRow({ href, title, published, meta }: { href: string; title: string; published: boolean; meta?: string }) {
+  return (
+    <li>
+      <Link href={href} className="-mx-2 flex items-center justify-between gap-3 rounded-lg px-2 py-3 hover:bg-sa-hover">
+        <span className="min-w-0">
+          <span className="block truncate font-semibold text-sa-ink">{title}</span>
+          {meta ? <span className="block text-xs text-sa-muted">{meta}</span> : null}
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          <StatusBadge status={published ? "published" : "draft"} />
+          <ChevronRight aria-hidden="true" className="size-4 text-sa-muted" />
+        </span>
+      </Link>
+    </li>
+  );
+}
 
-type LevelContent = {
-  level: Level;
-  lessons: Lesson[];
-  activities: Activity[];
-};
-
-export default function TeacherContentPage() {
+function ContentStudio() {
   const router = useRouter();
+  const params = useSearchParams();
+  const pathname = usePathname();
+  const toast = useToast();
   const [content, setContent] = useState<LevelContent[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [selectedLevel, setSelectedLevel] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [showLessonForm, setShowLessonForm] = useState(false);
   const [showActivityForm, setShowActivityForm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [levelDrafts, setLevelDrafts] = useState<Record<string, { title?: string; announcement?: string }>>({});
+  const [draft, setDraft] = useState<{ levelId: string; title: string; announcement: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const levelNumber = Math.min(15, Math.max(1, Number(params.get("level")) || 1));
+  const tabParam = params.get("tab") as TabId | null;
+  const tab: TabId = tabParam && TAB_IDS.includes(tabParam) ? tabParam : "activities";
+
+  const setQuery = (next: { level?: number; tab?: TabId }) => {
+    const query = new URLSearchParams(params.toString());
+    if (next.level !== undefined) query.set("level", String(next.level));
+    if (next.tab !== undefined) query.set("tab", next.tab);
+    router.replace(`${pathname}?${query.toString()}`, { scroll: false });
+  };
 
   const fetchContent = useCallback(async () => {
     setIsLoading(true);
     try {
       const response = await fetch("/api/teacher/content");
-      if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
-          router.replace("/");
-          return;
-        }
-
-        const body = await response.json().catch(() => ({}));
-        setError(body.error || "Failed to load content");
-        setContent([]);
+      if (response.status === 401 || response.status === 403) {
+        router.replace("/");
         return;
       }
-
-      const data = await response.json();
-      setContent(data);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || "Failed to load content");
+      }
+      setContent(await response.json());
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error");
-      setContent([]);
     } finally {
       setIsLoading(false);
     }
@@ -74,232 +84,249 @@ export default function TeacherContentPage() {
     void fetchContent();
   }, [fetchContent]);
 
-  const selectedLevelData = content.find((c) => c.level.id === selectedLevel);
-  const selectedDraft = selectedLevel ? levelDrafts[selectedLevel] ?? {} : {};
-  const levelCount = content.length;
-  const levelItems = [...content].sort((a, b) => a.level.level_number - b.level.level_number);
-  const levelCountLabel = isLoading
-    ? "Geometry Levels"
-    : `${levelCount} Geometry ${levelCount === 1 ? "Level" : "Levels"}`;
+  const levels = [...content].sort((a, b) => a.level.level_number - b.level.level_number);
+  const selected = levels.find((item) => item.level.level_number === levelNumber) ?? levels[0];
+  const editing = selected && draft?.levelId === selected.level.id ? draft : null;
+
+  const saveLevel = async () => {
+    if (!selected || !editing) return;
+    setSaving(true);
+    try {
+      const response = await fetch(`/api/teacher/levels/${selected.level.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: editing.title, announcement: editing.announcement }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || "Could not save the level.");
+      }
+      setDraft(null);
+      toast(`Level ${selected.level.level_number} saved.`);
+      await fetchContent();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not save the level.", false);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <section className="space-y-6">
-      <div className="teacher-panel teacher-entrance p-6">
-        <p className="teacher-eyebrow">Content Management</p>
-        <h1 className="teacher-title mt-2">Manage Lessons and Activities</h1>
-        <p className="teacher-subtitle mt-2">
-          Create and publish lessons and activities for each geometry level.
-        </p>
-      </div>
+    <>
+      <PageHeader title="Levels & activities" description="Pick a level, then manage its activities, lessons and the note students see." />
+      {error ? <Notice kind="red">{error}</Notice> : null}
 
-      {error && <p className="teacher-alert teacher-alert--error">{error}</p>}
+      <nav aria-label="Levels" className="mb-6">
+        {isLoading ? (
+          <div className="grid grid-cols-5 gap-2 sm:grid-cols-8 lg:grid-cols-15" aria-hidden="true">
+            {Array.from({ length: 15 }, (_, index) => (
+              <div key={index} className="h-16 rounded-xl bg-sa-line/60 motion-safe:animate-pulse" />
+            ))}
+          </div>
+        ) : (
+          <ul className="grid grid-cols-5 gap-2 sm:grid-cols-8 lg:grid-cols-15">
+            {levels.map((item) => {
+              const on = selected?.level.id === item.level.id;
+              const drafts = [...item.lessons, ...item.activities].filter((entry) => !entry.is_published).length;
+              return (
+                <li key={item.level.id}>
+                  <button
+                    type="button"
+                    onClick={() => setQuery({ level: item.level.level_number })}
+                    aria-current={on ? "true" : undefined}
+                    aria-label={`Level ${item.level.level_number}: ${item.activities.length} activities, ${item.lessons.length} lessons`}
+                    className={cx(
+                      "flex h-16 w-full flex-col items-center justify-center rounded-xl border text-center motion-safe:transition-colors",
+                      on ? "border-sa-accent-dark bg-sa-accent-dark text-white shadow-md" : "border-sa-line bg-sa-raised text-sa-ink hover:border-sa-edge",
+                    )}
+                  >
+                    <span className="text-lg leading-none font-bold tabular-nums">{item.level.level_number}</span>
+                    <span className={cx("mt-1 text-[11px] font-medium tabular-nums", on ? "text-white/85" : "text-sa-muted")}>
+                      {item.activities.length}a · {item.lessons.length}l{drafts > 0 ? " ·" : ""}
+                      {drafts > 0 ? <span className={on ? "text-white" : "text-sa-warn"}> {drafts}d</span> : null}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <p className="mt-2 text-xs text-sa-muted">a = activities, l = lessons, d = drafts not yet visible to students.</p>
+      </nav>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="teacher-panel p-4 lg:col-span-1 space-y-3">
-          <p className="teacher-label">{levelCountLabel}</p>
-
-          {isLoading ? (
-            <p className="teacher-helper">Loading levels...</p>
-          ) : levelItems.length === 0 ? (
-            <p className="teacher-helper">No levels yet.</p>
-          ) : (
-            <div className="grid grid-cols-4 gap-3">
-              {levelItems.map((item) => (
-                <button
-                  key={item.level.id}
-                  type="button"
-                  onClick={() => setSelectedLevel(item.level.id)}
-                  data-active={selectedLevel === item.level.id}
-                  className="teacher-option"
-                  aria-label={`Level ${item.level.level_number}`}
-                >
-                  <span className="teacher-option-number">{item.level.level_number}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="lg:col-span-2 space-y-4">
-          {selectedLevelData ? (
-            <>
-              <article className="teacher-panel p-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex-1">
-                    <h2 className="text-xl font-semibold text-slate-900">
-                      Level {selectedLevelData.level.level_number}
-                    </h2>
-                    <div className="mt-2">
+      {selected ? (
+        <Panel
+          title={
+            selected.level.title && selected.level.title !== `Level ${selected.level.level_number}`
+              ? `Level ${selected.level.level_number}: ${selected.level.title}`
+              : `Level ${selected.level.level_number}`
+          }
+          id="level-panel"
+          description={selected.level.geometry_focus}
+        >
+          <Tabs
+            label={`Level ${selected.level.level_number} content`}
+            selected={tab}
+            onSelect={(id) => setQuery({ tab: id as TabId })}
+            items={[
+              {
+                id: "activities",
+                label: (
+                  <>
+                    <Gamepad2 aria-hidden="true" className="size-4" />
+                    Activities <Badge>{selected.activities.length}</Badge>
+                  </>
+                ),
+                content: (
+                  <div className="space-y-3">
+                    <div className="flex justify-end">
+                      <button type="button" onClick={() => setShowActivityForm(true)} className={btn.primary}>
+                        <Plus aria-hidden="true" className="size-4" />
+                        New activity
+                      </button>
+                    </div>
+                    {selected.activities.length === 0 ? (
+                      <Empty title="No activities yet">Students need at least one published, required activity to complete this level.</Empty>
+                    ) : (
+                      <ul className="divide-y divide-sa-line">
+                        {selected.activities.map((activity) => (
+                          <ContentRow
+                            key={activity.id}
+                            href={`/teacher/content/activities/${activity.id}`}
+                            title={activity.title}
+                            published={activity.is_published}
+                            meta={activity.activity_type.replace(/_/g, " ")}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: "lessons",
+                label: (
+                  <>
+                    <BookOpen aria-hidden="true" className="size-4" />
+                    Lessons <Badge>{selected.lessons.length}</Badge>
+                  </>
+                ),
+                content: (
+                  <div className="space-y-3">
+                    <div className="flex justify-end">
+                      <button type="button" onClick={() => setShowLessonForm(true)} className={btn.primary}>
+                        <Plus aria-hidden="true" className="size-4" />
+                        New lesson
+                      </button>
+                    </div>
+                    {selected.lessons.length === 0 ? (
+                      <Empty title="No lessons yet">Add a lesson with notes or a slide deck for students to read before the activities.</Empty>
+                    ) : (
+                      <ul className="divide-y divide-sa-line">
+                        {selected.lessons.map((lesson) => (
+                          <ContentRow key={lesson.id} href={`/teacher/content/lessons/${lesson.id}`} title={lesson.title} published={lesson.is_published} />
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: "details",
+                label: (
+                  <>
+                    <Settings2 aria-hidden="true" className="size-4" />
+                    Level details
+                  </>
+                ),
+                content: (
+                  <form
+                    className="max-w-2xl space-y-4"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void saveLevel();
+                    }}
+                  >
+                    <div>
+                      <label htmlFor="level-title" className={labelClass}>
+                        Title
+                      </label>
                       <input
-                        type="text"
-                        className="w-full rounded border px-3 py-2 text-sm mt-1"
-                        value={selectedDraft.title ?? selectedLevelData.level.title}
-                        onChange={(e) =>
-                          setLevelDrafts((prev) => ({
-                            ...prev,
-                            [selectedLevelData.level.id]: {
-                              ...(prev[selectedLevelData.level.id] ?? {}),
-                              title: e.target.value,
-                            },
-                          }))
+                        id="level-title"
+                        className={inputClass}
+                        value={editing?.title ?? selected.level.title}
+                        onChange={(event) =>
+                          setDraft({
+                            levelId: selected.level.id,
+                            title: event.target.value,
+                            announcement: editing?.announcement ?? selected.level.announcement ?? "",
+                          })
                         }
-                        placeholder="Level title"
                       />
                     </div>
-                    <div className="mt-3">
+                    <div>
+                      <label htmlFor="level-announcement" className={labelClass}>
+                        Note for students
+                      </label>
                       <textarea
-                        className="w-full rounded border px-3 py-2 text-sm"
-                        value={selectedDraft.announcement ?? (selectedLevelData.level.announcement ?? "")}
-                        onChange={(e) =>
-                          setLevelDrafts((prev) => ({
-                            ...prev,
-                            [selectedLevelData.level.id]: {
-                              ...(prev[selectedLevelData.level.id] ?? {}),
-                              announcement: e.target.value,
-                            },
-                          }))
+                        id="level-announcement"
+                        rows={4}
+                        className={inputClass}
+                        placeholder="Shown at the top of this level, e.g. a reminder or instructions."
+                        value={editing?.announcement ?? selected.level.announcement ?? ""}
+                        onChange={(event) =>
+                          setDraft({
+                            levelId: selected.level.id,
+                            title: editing?.title ?? selected.level.title,
+                            announcement: event.target.value,
+                          })
                         }
-                        placeholder="Announcement / note / reminder for students"
-                        rows={3}
                       />
                     </div>
-                    <p className="teacher-helper mt-2">
-                      {selectedLevelData.lessons.length} lessons, {selectedLevelData.activities.length} activities
-                    </p>
-                  </div>
-                  <div className="flex flex-col items-end gap-2 ml-4">
-                    <button
-                      onClick={async () => {
-                        const id = selectedLevelData.level.id;
-                        const draft = levelDrafts[id] ?? {};
-                        const announcement = draft.announcement ?? selectedLevelData.level.announcement ?? "";
-                        const title = draft.title ?? selectedLevelData.level.title;
-                        try {
-                          const res = await fetch(`/api/teacher/levels/${id}`, {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ announcement, title }),
-                          });
-                          if (!res.ok) {
-                            const errorText = await res.text();
-                            throw new Error(errorText);
-                          }
-                          setLevelDrafts((prev) => {
-                            const next = { ...prev };
-                            delete next[id];
-                            return next;
-                          });
-                          await fetchContent();
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : String(err));
-                        }
-                      }}
-                      className="teacher-button"
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-              </article>
+                    <div className="flex gap-2">
+                      <button type="submit" disabled={!editing || saving} className={btn.primary}>
+                        {saving ? "Saving…" : "Save level"}
+                      </button>
+                      {editing ? (
+                        <button type="button" onClick={() => setDraft(null)} className={btn.secondary}>
+                          Discard changes
+                        </button>
+                      ) : null}
+                    </div>
+                  </form>
+                ),
+              },
+            ]}
+          />
+        </Panel>
+      ) : !isLoading ? (
+        <Empty title="No levels found">The 15 levels are created by the database setup (supabase/schema.sql).</Empty>
+      ) : null}
 
-              <article className="teacher-panel p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <h3 className="text-lg font-semibold text-slate-900">
-                    Lessons ({selectedLevelData.lessons.length})
-                  </h3>
-                  <button onClick={() => setShowLessonForm(true)} className="teacher-button">
-                    Create Lesson
-                  </button>
-                </div>
-
-                {selectedLevelData.lessons.length === 0 ? (
-                  <p className="teacher-helper">No lessons yet. Use Create Lesson to add one or more.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {selectedLevelData.lessons.map((lesson) => (
-                      <div key={lesson.id} className="teacher-row px-3 py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-slate-900">{lesson.title}</p>
-                            <span
-                              className={`teacher-status ${lesson.is_published ? "teacher-status--success" : "teacher-status--muted"}`}
-                            >
-                              {lesson.is_published ? "Published" : "Draft"}
-                            </span>
-                          </div>
-                          <Link href={`/teacher/content/lessons/${lesson.id}`} className="teacher-button-ghost">
-                            Edit
-                          </Link>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </article>
-
-              <article className="teacher-panel p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <h3 className="text-lg font-semibold text-slate-900">
-                    Activities ({selectedLevelData.activities.length})
-                  </h3>
-                  <button onClick={() => setShowActivityForm(true)} className="teacher-button">
-                    Create Activity
-                  </button>
-                </div>
-
-                {selectedLevelData.activities.length === 0 ? (
-                  <p className="teacher-helper">No activities yet. Use Create Activity to add one or more.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {selectedLevelData.activities.map((activity) => (
-                      <div key={activity.id} className="teacher-row px-3 py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-slate-900">{activity.title}</p>
-                            <span
-                              className={`teacher-status ${activity.is_published ? "teacher-status--success" : "teacher-status--muted"}`}
-                            >
-                              {activity.is_published ? "Published" : "Draft"}
-                            </span>
-                          </div>
-                          <Link href={`/teacher/content/activities/${activity.id}`} className="teacher-button-ghost">
-                            Edit
-                          </Link>
-                        </div>
-                        <p className="mt-1 text-xs text-slate-500">{activity.activity_type}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </article>
-            </>
-          ) : (
-            <p className="teacher-helper text-center">Select a level to manage content.</p>
-          )}
-        </div>
-      </div>
-
-      {showLessonForm && selectedLevelData && (
+      {showLessonForm && selected ? (
         <CreateLessonForm
-          levelId={selectedLevelData.level.id}
-          levelNumber={selectedLevelData.level.level_number}
+          levelId={selected.level.id}
+          levelNumber={selected.level.level_number}
           onClose={() => setShowLessonForm(false)}
-          onSaved={() => {
-            void fetchContent();
-          }}
+          onSaved={() => void fetchContent()}
         />
-      )}
-
-      {showActivityForm && selectedLevelData && (
+      ) : null}
+      {showActivityForm && selected ? (
         <CreateActivityForm
-          levelId={selectedLevelData.level.id}
-          levelNumber={selectedLevelData.level.level_number}
+          levelId={selected.level.id}
+          levelNumber={selected.level.level_number}
           onClose={() => setShowActivityForm(false)}
-          onSaved={() => {
-            void fetchContent();
-          }}
+          onSaved={() => void fetchContent()}
         />
-      )}
-    </section>
+      ) : null}
+    </>
+  );
+}
+
+export default function TeacherContentPage() {
+  return (
+    <Suspense fallback={<p className="text-sm text-sa-muted">Loading levels…</p>}>
+      <ContentStudio />
+    </Suspense>
   );
 }
