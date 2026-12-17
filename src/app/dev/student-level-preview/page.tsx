@@ -18,8 +18,7 @@ export default async function StudentLevelPreviewPage({
     <LevelPageClient
       levelNumber={4}
       levelTitle="Angles in a Triangle"
-      lessonCount={1}
-      lessonResourceUrl={null}
+      lessonCount={2}
       activityList={
         output
           ? [{ id: "00000000-0000-4000-8000-0000000000a1", title: "Angle hunt", instructions: null, html_url: null, activity_type: "reading", output_type: output, button_label: null }]

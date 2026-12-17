@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { getCopy } from "@/lib/i18n";
 
 export type LessonRecord = {
@@ -56,6 +57,21 @@ export function LessonList({ levelNumber, lessons, copy }: Props) {
           ))}
         </div>
       )}
+
+      <div className="mt-6 flex flex-wrap gap-3">
+        <Link
+          href={`/student/levels/${levelNumber}`}
+          className="inline-flex rounded-lg border border-[#b98a4f]/50 bg-[#f6e3b8]/60 px-4 py-2 text-sm font-semibold text-[#3f2a12] transition hover:bg-[#efd29a]/70"
+        >
+          {copy.backToLevel}
+        </Link>
+        <Link
+          href="/"
+          className="inline-flex rounded-lg border border-[#b98a4f]/55 bg-[#f6e3b8]/70 px-4 py-2 text-sm font-semibold text-[#4b2f12] transition hover:bg-[#efd29a]/80"
+        >
+          {copy.returnToMap}
+        </Link>
+      </div>
     </section>
   );
 }

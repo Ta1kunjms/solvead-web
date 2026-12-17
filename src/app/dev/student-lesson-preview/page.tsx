@@ -19,7 +19,7 @@ export default function StudentLessonPreviewPage() {
             content_markdown: "Cut a paper triangle, tear off its three corners, and put them side by side. They form a straight line.",
             ppt_url: "https://example.com/angles.pptx",
           },
-          { id: "2", title: "Exterior Angles", summary: null, content_markdown: null, ppt_url: null },
+          { id: "2", title: "Exterior Angles", summary: null, content_markdown: null, ppt_url: "https://example.com/exterior-angles.pptx" },
         ]}
       />
     </StudentPageFrame>

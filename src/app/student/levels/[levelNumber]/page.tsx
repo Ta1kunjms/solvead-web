@@ -4,7 +4,6 @@ import { getBrightnessMultiplier, getBaseFontSizeClass } from "@/lib/preferences
 import { getUserPreferencesForServer } from "@/lib/preferences-server";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { isLevelAccessible, mapMarkerState } from "@/lib/progression-rules";
-import { sanitizeResourceUrl } from "@/lib/activity-config";
 import { LevelPageClient } from "../../components/LevelPageClient";
 
 type LevelRecord = {
@@ -70,10 +69,9 @@ export default async function StudentLevelEntryPage({ params }: { params: Promis
       .maybeSingle(),
     supabase
       .from("lessons")
-      .select("id, ppt_url, sort_order, levels!inner(level_number)")
+      .select("id, levels!inner(level_number)")
       .eq("levels.level_number", levelNumber)
-      .eq("is_published", true)
-      .order("sort_order", { ascending: true }),
+      .eq("is_published", true),
     supabase
       .from("activities")
       .select("id, title, instructions, html_url, activity_type, output_type, button_label, levels!inner(level_number)")
@@ -90,9 +88,7 @@ export default async function StudentLevelEntryPage({ params }: { params: Promis
   const progressRow = progress as ProgressRecord | null;
   // Playable iff unlocked; a completed level awaiting review stays open for replay.
   const unlocked = isLevelAccessible(levelNumber, progressRow);
-  const lessonList = (lessons ?? []) as { id: string; ppt_url: string | null }[];
-  const lessonCount = lessonList.length;
-  const lessonResourceUrl = sanitizeResourceUrl(lessonList.find((lesson) => lesson.ppt_url)?.ppt_url ?? null);
+  const lessonCount = (lessons ?? []).length;
   const activityList = (activities ?? []) as ActivitySummary[];
 
   if (!unlocked) {
@@ -124,7 +120,6 @@ export default async function StudentLevelEntryPage({ params }: { params: Promis
       levelNumber={levelNumber}
       levelTitle={levelRow.title}
       lessonCount={lessonCount}
-      lessonResourceUrl={lessonResourceUrl}
       activityList={activityList}
       copy={copy}
       backgroundStyle={backgroundStyle}
